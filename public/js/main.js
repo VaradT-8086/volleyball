@@ -3,6 +3,7 @@
 import { io } from '/socket.io/socket.io.esm.min.js';
 import { FIELD_H, FIELD_W } from './shared/constants.js';
 import { render } from './game/render.js';
+import { createInput } from './game/input.js';
 
 const ERROR_TEXT = {
   room_full: ['Room is full', 'Two players are already in. Close a tab and reload.'],
@@ -36,9 +37,26 @@ function fitCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
+const input = createInput({
+  target: window,
+  send: (keys) => socket.emit('input', keys),
+  onReady: () => {
+    if (!view.side || view.readySent || latest?.phase !== 'waiting_ready') return;
+    socket.emit('ready');
+    view.readySent = true;
+  },
+  confirmLeave: () => window.confirm('Leave match?'),
+  onLeave: () => {
+    input.disable();
+    socket.disconnect();
+    setMessage('You left', 'Reload the page to play again.');
+  },
+});
+
 socket.on('hello', ({ side }) => {
   view.side = side;
   setMessage(null);
+  input.enable(); // keys only work while on the game screen
 });
 
 socket.on('state', (state) => {
@@ -59,11 +77,17 @@ socket.on('match:end', (payload) => {
 });
 
 socket.on('error', ({ code } = {}) => {
-  if (ERROR_TEXT[code]) setMessage(...ERROR_TEXT[code]);
+  if (ERROR_TEXT[code]) {
+    input.disable();
+    setMessage(...ERROR_TEXT[code]);
+  }
   else console.warn('server error:', code);
 });
 
 socket.on('disconnect', () => {
+  input.disable();
+  view.side = null;
+  view.readySent = false;
   if (!view.message) setMessage('Disconnected', 'Reload the page to play.');
 });
 
