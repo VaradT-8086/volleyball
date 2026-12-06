@@ -696,7 +696,7 @@ volleyball/
 │   ├── integration/   # auth, matchmaking, rejoin, stats, leaderboard
 │   └── cheating.test.js
 ├── .env.example
-├── .eslintrc.json
+├── eslint.config.js   # ESLint flat config (ESLint 9+ no longer reads .eslintrc.json)
 ├── package.json
 └── README.md
 ```
