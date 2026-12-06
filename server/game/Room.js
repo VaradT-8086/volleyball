@@ -71,17 +71,23 @@ export class Room {
   }
 
   // P1 has no `paused` phase (that is P4): anyone leaving resets the match.
+  // If nothing had started yet, the remaining player stays ready.
   removePlayer(id) {
     const side = this.sideOf(id);
     if (!side) return;
     this.seats[side] = null;
+    const other = side === 'left' ? 'right' : 'left';
+    const keepReady = this.phase === PHASES.WAITING_READY && this.readySides.has(other);
     this.reset();
+    if (keepReady) this.readySides.add(other);
     this.broadcastState();
   }
 
+  // A seated player may be ready before the opponent arrives; the countdown
+  // starts once both seats are ready.
   ready(id) {
     const side = this.sideOf(id);
-    if (!side || this.phase !== PHASES.WAITING_READY || this.playerCount < 2) return;
+    if (!side || this.phase !== PHASES.WAITING_READY) return;
     this.readySides.add(side);
     if (this.readySides.size === 2) this.startCountdown();
   }

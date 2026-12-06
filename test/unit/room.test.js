@@ -92,17 +92,28 @@ describe('Room', () => {
     assert.equal(ctx.room.addPlayer('a'), 'left', 'same id keeps its seat');
   });
 
-  test('ready needs two players and only counts in waiting_ready', () => {
+  test('ready counts only in waiting_ready; countdown needs both seats ready', () => {
     ctx.room.addPlayer('a');
     ctx.room.ready('a');
     ctx.room.ready('a');
+    ctx.room.ready('stranger');
     assert.equal(ctx.room.phase, PHASES.WAITING_READY);
     ctx.room.addPlayer('b');
+    assert.equal(ctx.room.phase, PHASES.WAITING_READY);
     ctx.room.ready('b');
-    assert.equal(ctx.room.phase, PHASES.WAITING_READY, 'a must ready again with two players');
+    assert.equal(ctx.room.phase, PHASES.COUNTDOWN, 'a stayed ready while alone');
+    ctx.room.ready('b');
+    assert.equal(ctx.timers.pending.length, 1, 'ready in countdown is ignored');
+  });
+
+  test('an opponent leaving before the start keeps the other player ready', () => {
+    ctx.room.addPlayer('a');
+    ctx.room.addPlayer('b');
     ctx.room.ready('a');
+    ctx.room.removePlayer('b');
+    ctx.room.addPlayer('c');
+    ctx.room.ready('c');
     assert.equal(ctx.room.phase, PHASES.COUNTDOWN);
-    ctx.room.ready('stranger');
   });
 
   test('both ready: countdown event, loop starts, then playing after 3 s', () => {
