@@ -190,6 +190,21 @@ Files:
 
 Look: flat colours, a plain light-blue sky, sand floor, white net and ball, two contrasting player colours, a clear sans-serif font, nothing flashing.
 
+#### Controls
+
+| Key | Action |
+| --- | --- |
+| A or ← | move left |
+| D or → | move right |
+| W, ↑ or Space | jump (only from the sand; holding it jumps again on landing) |
+| S | unused for now |
+| Enter | ready before the countdown |
+| Esc | "Leave match?" confirm |
+
+- Each player is on their own machine, so both use the same keys and always control their own blob.
+- Keys only work on the game screen; `preventDefault` for arrows and Space; on window blur, send all keys released.
+- The protocol is unchanged: `input.js` maps keys to the existing `input { seq, left, right, jump }` message.
+
 ### M10. Testing, tooling and release
 
 Purpose: keep everything working and ship it.
