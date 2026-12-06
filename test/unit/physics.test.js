@@ -6,6 +6,9 @@ import {
   floorY,
   isOnGround,
   playerBounds,
+  serveBall,
+  step,
+  stepBall,
   stepPlayer,
 } from '../../server/game/physics.js';
 
@@ -89,5 +92,141 @@ describe('players', () => {
     const b = stepPlayer(p, k, 'right');
     assert.deepEqual(a, b);
     assert.notEqual(a, p);
+  });
+});
+
+const deepFreeze = (o) => {
+  for (const v of Object.values(o)) if (v && typeof v === 'object') deepFreeze(v);
+  return Object.freeze(o);
+};
+
+// Players parked far from the ball so they do not interfere.
+const parked = () => ({
+  left: { x: GAME.PLAYER_RADIUS, y: floorY(), vx: 0, vy: 0 },
+  right: { x: GAME.FIELD_W - GAME.PLAYER_RADIUS, y: floorY(), vx: 0, vy: 0 },
+});
+
+function runBall(ball, ticks, players = parked()) {
+  let b = ball;
+  for (let i = 0; i < ticks; i++) {
+    const res = stepBall(b, players.left, players.right);
+    b = res.ball;
+    if (res.landed) return { ball: b, landed: res.landed, tick: i };
+  }
+  return { ball: b, landed: null };
+}
+
+describe('ball', () => {
+  test('falls under gravity', () => {
+    const { ball } = stepBall({ x: 200, y: 100, vx: 0, vy: 0 }, parked().left, parked().right);
+    assert.equal(ball.vy, GAME.GRAVITY);
+    assert.equal(ball.y, 100 + GAME.GRAVITY);
+    const next = stepBall(ball, parked().left, parked().right).ball;
+    assert.equal(next.vy, 2 * GAME.GRAVITY);
+  });
+
+  test('bounces off the top of a player', () => {
+    const p = createPlayer('left');
+    const players = { left: p, right: parked().right };
+    let b = { x: p.x, y: p.y - 150, vx: 0, vy: 0 };
+    let bounced = false;
+    for (let i = 0; i < 60; i++) {
+      const res = stepBall(b, players.left, players.right);
+      assert.equal(res.landed, null);
+      if (b.vy > 0 && res.ball.vy < 0) bounced = true;
+      b = res.ball;
+      const d = Math.hypot(b.x - p.x, b.y - p.y);
+      assert.ok(d >= GAME.PLAYER_RADIUS + GAME.BALL_RADIUS - 1e-9, 'ball never inside the player');
+    }
+    assert.ok(bounced);
+  });
+
+  test('a moving player adds some of its velocity to the ball', () => {
+    const p = { ...createPlayer('left'), vx: GAME.PLAYER_SPEED };
+    const b = { x: p.x, y: p.y - GAME.PLAYER_RADIUS - GAME.BALL_RADIUS + 2, vx: 0, vy: 2 };
+    const { ball } = stepBall(b, p, parked().right);
+    assert.ok(ball.vx > 0);
+    assert.ok(ball.vy < 0);
+  });
+
+  test('bounces off the walls and the ceiling', () => {
+    const r = GAME.BALL_RADIUS;
+    const wall = stepBall({ x: r + 2, y: 100, vx: -8, vy: 0 }, parked().left, parked().right).ball;
+    assert.ok(wall.vx > 0);
+    assert.ok(wall.x >= r);
+
+    const right = stepBall({ x: GAME.FIELD_W - r - 2, y: 100, vx: 8, vy: 0 }, parked().left, parked().right).ball;
+    assert.ok(right.vx < 0);
+    assert.ok(right.x <= GAME.FIELD_W - r);
+
+    const ceil = stepBall({ x: 200, y: r + 2, vx: 0, vy: -10 }, parked().left, parked().right).ball;
+    assert.ok(ceil.vy > 0);
+    assert.ok(ceil.y >= r);
+  });
+
+  test('ball moving into the net comes back out on its own side', () => {
+    const netLeft = GAME.FIELD_W / 2 - GAME.NET_WIDTH / 2;
+    const y = GAME.GROUND_Y - GAME.NET_HEIGHT / 2;
+    let b = { x: netLeft - GAME.BALL_RADIUS - 5, y, vx: 10, vy: -3 };
+    for (let i = 0; i < 3; i++) b = stepBall(b, parked().left, parked().right).ball;
+    assert.ok(b.vx < 0, 'ball reversed');
+    assert.ok(b.x + GAME.BALL_RADIUS <= netLeft + 1e-9, 'ball stayed on the left');
+
+    const netRight = GAME.FIELD_W / 2 + GAME.NET_WIDTH / 2;
+    let c = { x: netRight + GAME.BALL_RADIUS + 5, y, vx: -10, vy: -3 };
+    for (let i = 0; i < 3; i++) c = stepBall(c, parked().left, parked().right).ball;
+    assert.ok(c.vx > 0);
+    assert.ok(c.x - GAME.BALL_RADIUS >= netRight - 1e-9);
+  });
+
+  test('ball dropping on top of the net goes back up', () => {
+    const top = GAME.GROUND_Y - GAME.NET_HEIGHT;
+    const b = { x: GAME.FIELD_W / 2, y: top - GAME.BALL_RADIUS - 2, vx: 0, vy: 6 };
+    const { ball, landed } = stepBall(b, parked().left, parked().right);
+    assert.equal(landed, null);
+    assert.ok(ball.vy < 0);
+    assert.ok(ball.y <= top - GAME.BALL_RADIUS + 1e-9);
+  });
+
+  test('speed is capped after a strong hit', () => {
+    const p = { ...createPlayer('left'), vx: GAME.PLAYER_SPEED, vy: GAME.JUMP_VELOCITY };
+    const b = { x: p.x, y: p.y - GAME.PLAYER_RADIUS - GAME.BALL_RADIUS + 3, vx: -10, vy: 15 };
+    const { ball } = stepBall(b, p, parked().right);
+    assert.ok(Math.hypot(ball.vx, ball.vy) <= GAME.BALL_MAX_SPEED + 1e-9);
+  });
+
+  test('landing reports the half whose sand was touched', () => {
+    const l = runBall({ x: 300, y: 300, vx: 0, vy: 0 }, 100);
+    assert.equal(l.landed, 'left');
+    assert.equal(l.ball.y, GAME.GROUND_Y - GAME.BALL_RADIUS);
+    assert.equal(l.ball.vx, 0);
+    assert.equal(l.ball.vy, 0);
+    assert.equal(runBall({ x: 500, y: 300, vx: 0, vy: 0 }, 100).landed, 'right');
+  });
+
+  test('step is pure and deterministic', () => {
+    const state = deepFreeze({
+      tick: 0,
+      ball: serveBall('left'),
+      left: createPlayer('left'),
+      right: createPlayer('right'),
+    });
+    const inputs = deepFreeze({ left: keys({ right: true, jump: true }), right: keys({ left: true }) });
+    let a = state;
+    let b = state;
+    for (let i = 0; i < 120; i++) {
+      a = step(a, inputs);
+      b = step(b, inputs);
+    }
+    assert.deepEqual(a, b);
+    assert.equal(a.tick, 120);
+    assert.equal(state.tick, 0);
+  });
+
+  test('missing inputs mean no keys pressed', () => {
+    const state = { tick: 0, ball: serveBall('right'), left: createPlayer('left'), right: createPlayer('right') };
+    const next = step(state, {});
+    assert.equal(next.left.x, state.left.x);
+    assert.equal(next.right.x, state.right.x);
   });
 });
