@@ -654,7 +654,7 @@ Indexes: `{ matchId: 1 }` unique; `{ "players.userId": 1, endedAt: -1 }` for a u
 | `GET /api/matches/recent?limit=10` | no | latest matches overall |
 | `GET /health` | no | `{ ok, db }` |
 
-All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `404`, `409` (username taken), `429` (rate limited), `500`.
+All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `404`, `409` (username taken), `413` (request body over 10 KB), `429` (rate limited), `500`.
 
 ---
 
