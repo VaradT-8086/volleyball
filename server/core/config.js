@@ -1,0 +1,65 @@
+// M1: configuration. Loads .env (if present) into process.env, validates the
+// required keys and holds the game constants (workflow.md section 3.14).
+import 'dotenv/config';
+
+const REQUIRED_KEYS = ['MONGODB_URI', 'JWT_SECRET'];
+const NODE_ENVS = ['development', 'production', 'test'];
+
+// Tunable game constants. Starting values, tuned during P1 playtesting.
+export const GAME = Object.freeze({
+  TICK_RATE: 30,
+  FIELD_W: 800,
+  FIELD_H: 450,
+  GROUND_Y: 400,
+  NET_HEIGHT: 120,
+  GRAVITY: 0.6,
+  PLAYER_SPEED: 6,
+  JUMP_VELOCITY: -12,
+  PLAYER_RADIUS: 40,
+  BALL_RADIUS: 14,
+  BALL_MAX_SPEED: 16,
+  POINTS_TO_WIN: 11,
+  WIN_BY: 2,
+  POINT_CAP: 15,
+  POINT_PAUSE_MS: 1500,
+  REJOIN_WINDOW_MS: 30000,
+  INTERP_DELAY_MS: 100,
+  INPUT_RATE_LIMIT: 60, // per second per socket
+  JOIN_RATE_LIMIT: 5, // per minute per user
+  JWT_TTL: '24h',
+});
+
+export class ConfigError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+// Builds the validated config from an env object. Throws ConfigError naming the
+// problem key; never includes a secret value in the message.
+export function loadConfig(env = process.env) {
+  const missing = REQUIRED_KEYS.filter((key) => !env[key] || !String(env[key]).trim());
+  if (missing.length > 0) {
+    throw new ConfigError(`Missing required config: ${missing.join(', ')} (see .env.example)`);
+  }
+
+  const nodeEnv = env.NODE_ENV || 'development';
+  if (!NODE_ENVS.includes(nodeEnv)) {
+    throw new ConfigError(`Invalid NODE_ENV: must be one of ${NODE_ENVS.join(', ')}`);
+  }
+
+  const port = env.PORT === undefined || env.PORT === '' ? 3000 : Number(env.PORT);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new ConfigError('Invalid PORT: must be an integer from 0 to 65535');
+  }
+
+  return Object.freeze({
+    port,
+    nodeEnv,
+    isProduction: nodeEnv === 'production',
+    mongodbUri: env.MONGODB_URI,
+    jwtSecret: env.JWT_SECRET,
+    game: GAME,
+  });
+}
