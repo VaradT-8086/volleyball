@@ -12,16 +12,21 @@ export const GAME = Object.freeze({
   FIELD_H: 450,
   GROUND_Y: 400,
   NET_HEIGHT: 120,
+  NET_WIDTH: 8,
   GRAVITY: 0.6,
   PLAYER_SPEED: 6,
   JUMP_VELOCITY: -12,
   PLAYER_RADIUS: 40,
   BALL_RADIUS: 14,
   BALL_MAX_SPEED: 16,
+  BALL_BOUNCE: 0.9, // restitution off walls, ceiling and net
+  HIT_BOOST: 0.5, // share of player velocity added to the ball on contact
   POINTS_TO_WIN: 11,
   WIN_BY: 2,
   POINT_CAP: 15,
   POINT_PAUSE_MS: 1500,
+  COUNTDOWN_MS: 3000,
+  INPUT_HEARTBEAT_MS: 100, // client resends its key state this often
   REJOIN_WINDOW_MS: 30000,
   INTERP_DELAY_MS: 100,
   INPUT_RATE_LIMIT: 60, // per second per socket
