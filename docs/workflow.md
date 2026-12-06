@@ -190,6 +190,21 @@ Files:
 
 Look: flat colours, a plain light-blue sky, sand floor, white net and ball, two contrasting player colours, a clear sans-serif font, nothing flashing.
 
+#### Controls
+
+| Key | Action |
+| --- | --- |
+| A or ← | move left |
+| D or → | move right |
+| W, ↑ or Space | jump (only from the sand; holding it jumps again on landing) |
+| S | unused for now |
+| Enter | ready before the countdown |
+| Esc | "Leave match?" confirm |
+
+- Each player is on their own machine, so both use the same keys and always control their own blob.
+- Keys only work on the game screen; `preventDefault` for arrows and Space; on window blur, send all keys released.
+- The protocol is unchanged: `input.js` maps keys to the existing `input { seq, left, right, jump }` message.
+
 ### M10. Testing, tooling and release
 
 Purpose: keep everything working and ship it.
@@ -639,7 +654,7 @@ Indexes: `{ matchId: 1 }` unique; `{ "players.userId": 1, endedAt: -1 }` for a u
 | `GET /api/matches/recent?limit=10` | no | latest matches overall |
 | `GET /health` | no | `{ ok, db }` |
 
-All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `404`, `409` (username taken), `429` (rate limited), `500`.
+All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `404`, `409` (username taken), `413` (request body over 10 KB), `429` (rate limited), `500`.
 
 ---
 
@@ -696,7 +711,7 @@ volleyball/
 │   ├── integration/   # auth, matchmaking, rejoin, stats, leaderboard
 │   └── cheating.test.js
 ├── .env.example
-├── .eslintrc.json
+├── eslint.config.js   # ESLint flat config (ESLint 9+ no longer reads .eslintrc.json)
 ├── package.json
 └── README.md
 ```

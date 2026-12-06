@@ -1,0 +1,66 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadConfig, ConfigError, GAME } from '../../server/core/config.js';
+
+const validEnv = {
+  MONGODB_URI: 'mongodb://example.invalid/test',
+  JWT_SECRET: 'a'.repeat(64),
+};
+
+test('missing MONGODB_URI throws and names the key', () => {
+  assert.throws(
+    () => loadConfig({ JWT_SECRET: validEnv.JWT_SECRET }),
+    (err) => err instanceof ConfigError && /MONGODB_URI/.test(err.message),
+  );
+});
+
+test('missing JWT_SECRET throws and names the key', () => {
+  assert.throws(
+    () => loadConfig({ MONGODB_URI: validEnv.MONGODB_URI }),
+    (err) => err instanceof ConfigError && /JWT_SECRET/.test(err.message),
+  );
+});
+
+test('blank values count as missing', () => {
+  assert.throws(() => loadConfig({ ...validEnv, JWT_SECRET: '   ' }), /JWT_SECRET/);
+});
+
+test('error message never contains a secret value', () => {
+  const secret = 'super-secret-uri-value';
+  try {
+    loadConfig({ MONGODB_URI: secret });
+    assert.fail('expected a ConfigError');
+  } catch (err) {
+    assert.ok(!err.message.includes(secret));
+  }
+});
+
+test('valid env returns frozen config with defaults', () => {
+  const config = loadConfig(validEnv);
+  assert.equal(config.port, 3000);
+  assert.equal(config.nodeEnv, 'development');
+  assert.equal(config.isProduction, false);
+  assert.ok(Object.isFrozen(config));
+  assert.ok(Object.isFrozen(config.game));
+  assert.equal(config.game, GAME);
+});
+
+test('PORT and NODE_ENV are parsed', () => {
+  const config = loadConfig({ ...validEnv, PORT: '4000', NODE_ENV: 'production' });
+  assert.equal(config.port, 4000);
+  assert.equal(config.isProduction, true);
+});
+
+test('invalid PORT or NODE_ENV throws', () => {
+  assert.throws(() => loadConfig({ ...validEnv, PORT: 'abc' }), /PORT/);
+  assert.throws(() => loadConfig({ ...validEnv, PORT: '70000' }), /PORT/);
+  assert.throws(() => loadConfig({ ...validEnv, NODE_ENV: 'staging' }), /NODE_ENV/);
+});
+
+test('game constants match workflow.md section 3.14', () => {
+  assert.equal(GAME.TICK_RATE, 30);
+  assert.equal(GAME.POINTS_TO_WIN, 11);
+  assert.equal(GAME.WIN_BY, 2);
+  assert.equal(GAME.POINT_CAP, 15);
+  assert.equal(GAME.REJOIN_WINDOW_MS, 30000);
+});
