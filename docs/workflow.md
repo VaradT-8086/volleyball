@@ -1,0 +1,770 @@
+# Volleyball Game: Modules, Phases and Workflow
+
+Status: draft v2, 2026-12-06
+Spec: [Volleyball Game: Scope, Specification and Requirements](https://claude.ai/artifact/5Bx1kN9a8pv9nuzqUdELvg)
+
+A real-time 2D beach volleyball game for two players in the browser. Players create an account, log in, wait in a matchmaking queue (or share a room code), and play live. The server runs the whole game and cannot be cheated from the client. Every finished match updates the players' stats, and a leaderboard ranks everyone.
+
+**Stack:** Node.js, Express, Socket.IO, MongoDB (Mongoose), HTML5 Canvas, plain JavaScript, Git.
+
+**Contents**
+
+1. Project modules
+2. Development phases
+3. Runtime flows (how each feature works step by step)
+4. Data model and APIs
+5. Development process (setup, Git, testing, release)
+6. Open questions
+
+---
+
+## 1. Project modules
+
+The project is split into 10 modules. Each has one job, its own folder, and a clear interface to the others.
+
+```mermaid
+flowchart LR
+    subgraph Client["Browser client"]
+        UI[M9 Client UI and renderer]
+    end
+    subgraph Server["Node.js server"]
+        CORE[M1 Core platform]
+        AUTH[M2 Accounts and auth]
+        GW[M3 Socket gateway and security]
+        MM[M4 Matchmaking and rooms]
+        GE[M5 Game engine]
+        SYNC[M6 Sync and reconnect]
+        STATS[M7 Match results and stats]
+        LB[M8 Leaderboard API]
+    end
+    DB[(MongoDB)]
+    UI -- REST: register, login --> AUTH
+    UI -- REST: leaderboard --> LB
+    UI -- Socket.IO --> GW
+    GW --> MM
+    GW --> GE
+    MM --> GE
+    GE --> SYNC
+    GE -- match end --> STATS
+    AUTH --> DB
+    STATS --> DB
+    LB --> DB
+```
+
+| # | Module | Folder | Depends on |
+| --- | --- | --- | --- |
+| M1 | Core platform | `server/core/` | none |
+| M2 | Accounts and auth | `server/auth/` | M1 |
+| M3 | Socket gateway and security | `server/gateway/` | M1, M2 |
+| M4 | Matchmaking and rooms | `server/matchmaking/` | M3 |
+| M5 | Game engine | `server/game/` | M1 |
+| M6 | Sync and reconnect | `server/game/` + `public/js/net/` | M3, M5 |
+| M7 | Match results and stats | `server/stats/` | M1, M5 |
+| M8 | Leaderboard API | `server/leaderboard/` | M1, M7 |
+| M9 | Client UI and renderer | `public/` | M2, M3, M8 (their APIs) |
+| M10 | Testing, tooling and release | `test/`, root config | all |
+
+### M1. Core platform
+
+Purpose: start the server, load config, connect to MongoDB, and provide shared helpers.
+
+Files:
+
+- `server/index.js`: create the Express app and HTTP server, attach Socket.IO, start listening
+- `server/core/config.js`: read `.env`, hold game constants (section 3.14), fail fast if a required key is missing
+- `server/core/db.js`: connect Mongoose, retry on startup, close cleanly on shutdown
+- `server/core/logger.js`: simple leveled logger (`debug` off in production)
+- `server/core/errors.js`: `AppError` class and the Express error handler (JSON `{ error: code }`, no stack traces to clients)
+- `server/core/security.js`: `helmet`, JSON body limit 10 KB, CORS off (same origin only)
+
+Delivers: `GET /health` returns `{ ok: true, db: "up" }`.
+
+### M2. Accounts and auth
+
+Purpose: register, log in, log out, and identify the user on every request and socket.
+
+Files:
+
+- `server/auth/user.model.js`: Mongoose `User` schema (section 4.1)
+- `server/auth/auth.routes.js`: `/api/auth/*` routes (section 4.3)
+- `server/auth/auth.service.js`: register, verify password, issue token
+- `server/auth/password.js`: bcrypt hash and compare (cost 12)
+- `server/auth/token.js`: sign and verify JWT (HS256, `JWT_SECRET`, 24 h expiry)
+- `server/auth/requireAuth.js`: Express middleware that reads the cookie and sets `req.user`
+- `server/auth/validators.js`: username and password rules
+
+Rules:
+
+- Username: 3 to 16 characters, letters, digits and `_`; unique, compared in lowercase.
+- Password: 8 to 72 characters (72 is the bcrypt limit). Never logged, never returned.
+- Token in an `httpOnly`, `SameSite=Strict` cookie named `token` (`Secure` in production). JavaScript in the page cannot read it.
+- Login errors are always "Invalid username or password", so attackers cannot tell which part was wrong.
+- Rate limits: register 5 per hour per IP; login 10 per 15 minutes per IP and 5 failed attempts per 15 minutes per username.
+
+### M3. Socket gateway and security
+
+Purpose: the only door between clients and the game. Authenticates sockets, validates every message, applies rate limits, and routes events.
+
+Files:
+
+- `server/gateway/socket.js`: Socket.IO setup, `maxHttpBufferSize: 1024`, event routing
+- `server/gateway/authMiddleware.js`: reads the `token` cookie from the handshake, verifies the JWT, loads the user
+- `server/gateway/schemas.js`: exact shape for every client event (section 3.8)
+- `server/gateway/rateLimiter.js`: token bucket per socket and per event type
+- `server/gateway/strikes.js`: counts invalid messages; disconnects at 10
+- `server/gateway/presence.js`: `userId -> socketId`; one live socket per user (a new connection closes the old one)
+
+### M4. Matchmaking and rooms
+
+Purpose: pair players through the queue or a private code, and own room lifetime.
+
+Files:
+
+- `server/matchmaking/queue.js`: FIFO queue, `join`, `leave`, `tryPair()`
+- `server/matchmaking/roomCodes.js`: 6-character codes from a 32-character alphabet, validation
+- `server/matchmaking/roomRegistry.js`: `roomCode -> Room`, `userId -> roomCode`, idle cleanup timers
+
+### M5. Game engine
+
+Purpose: the authoritative simulation. Pure physics and rules plus the room state machine and the tick loop.
+
+Files:
+
+- `server/game/physics.js`: pure `step(state, inputs) -> newState`; no timers, no sockets
+- `server/game/rules.js`: scoring, serve side, win check (11, win by 2, cap 15)
+- `server/game/Room.js`: phases (section 3.12), timers, input buffer, calls `step()` each tick
+- `server/game/loop.js`: drift-corrected fixed-step timer at 30 ticks per second
+
+### M6. Sync and reconnect
+
+Purpose: get the state to clients efficiently, make it look smooth, and survive disconnects.
+
+Server side (`server/game/`): compact state serialisation, broadcast each tick, pause on disconnect, 30-second rejoin window, forfeit.
+
+Client side (`public/js/net/`):
+
+- `socket.js`: connect (the cookie is sent automatically), reconnect handling
+- `interpolation.js`: state buffer, render 100 ms behind, lerp
+- `ping.js`: round-trip time display
+
+### M7. Match results and stats
+
+Purpose: when a match ends, save it once and update both players' stats atomically.
+
+Files:
+
+- `server/stats/match.model.js`: Mongoose `Match` schema (section 4.2)
+- `server/stats/stats.service.js`: `recordMatch(room)`
+
+Rules:
+
+- Called only by the server when a room reaches `ended`. No client event or REST endpoint can trigger it.
+- Runs in a MongoDB transaction: insert the match and `$inc` both users' stats. Either all writes happen or none.
+- Idempotent: each match has a unique `matchId` made at room creation; a duplicate insert is ignored.
+- A match counts only if at least one point was played. A forfeit counts as a loss for the player who left.
+
+### M8. Leaderboard API
+
+Purpose: read-only REST endpoints for rankings, profiles and recent matches (section 4.3).
+
+Files:
+
+- `server/leaderboard/leaderboard.routes.js`
+- `server/leaderboard/leaderboard.service.js`: queries with pagination and a 10-second in-memory cache for the top list
+
+Ranking: by `stats.wins` descending, then win rate, then fewer matches played. Players with 0 matches are not listed.
+
+### M9. Client UI and renderer
+
+Purpose: everything the player sees. Plain JavaScript, no framework, flat simple visuals.
+
+Files:
+
+- `public/index.html`, `public/style.css`
+- `public/js/main.js`: screen router (login, register, menu, queue, room, game, result, leaderboard, profile)
+- `public/js/api.js`: `fetch` wrappers for REST
+- `public/js/screens/*.js`: one file per screen
+- `public/js/game/render.js`: Canvas drawing (sky, sand, net, blobs, ball, score, ping)
+- `public/js/game/input.js`: keyboard to key-state messages
+- `public/js/shared/constants.js`: field size and other values the client needs
+
+Look: flat colours, a plain light-blue sky, sand floor, white net and ball, two contrasting player colours, a clear sans-serif font, nothing flashing.
+
+### M10. Testing, tooling and release
+
+Purpose: keep everything working and ship it.
+
+Includes: ESLint, a test runner (`node --test` or Jest), Supertest, `mongodb-memory-server`, integration tests with a real Socket.IO client, cheating tests, README, deployment config.
+
+---
+
+## 2. Development phases
+
+Eight phases. Each ends with something you can run and a Git tag. Later phases build on earlier ones, so do them in order.
+
+```mermaid
+flowchart LR
+    P0[P0 Foundation] --> P1[P1 Game engine offline]
+    P1 --> P2[P2 Accounts and login]
+    P2 --> P3[P3 Online multiplayer]
+    P3 --> P4[P4 Smooth play and reconnect]
+    P4 --> P5[P5 Stats and leaderboard]
+    P5 --> P6[P6 Anti-cheat hardening and QA]
+    P6 --> P7[P7 Release]
+```
+
+| Phase | Modules | Requirements | Ends with | Tag |
+| --- | --- | --- | --- | --- |
+| P0 Foundation | M1, M10 | setup | Server starts, connects to MongoDB, `/health` works, lint and tests run | `v0.0-foundation` |
+| P1 Game engine offline | M5, M9 (renderer, input) | F5, F6, F7 | Two tabs play a full match in one hard-coded room | `v0.1-engine` |
+| P2 Accounts and login | M2, M9 (auth screens) | F1 | Register, log in, log out; the game needs a login | `v0.2-accounts` |
+| P3 Online multiplayer | M3, M4, M9 (menu, queue, room screens) | F2, F3, F4, F12 | Two machines pair through the queue or a code and play | `v0.3-multiplayer` |
+| P4 Smooth play and reconnect | M6 | F8, F9, F10, F13 | Smooth at 150 ms lag; reloading mid-match resumes | `v0.4-online` |
+| P5 Stats and leaderboard | M7, M8, M9 (leaderboard, profile) | F11, F14, F15 | Results saved, stats update, leaderboard page works | `v0.5-leaderboard` |
+| P6 Anti-cheat hardening and QA | M3, M10 | security | Every cheat test passes; full manual checklist passes | `v0.9-rc` |
+| P7 Release | M10 | release | README, optional deploy, final checks | `v1.0` |
+
+### P0. Foundation
+
+Goal: an empty but solid project skeleton.
+
+- [ ] Create the repo, `package.json`, `.gitignore` (include `.env` and `node_modules`)
+- [ ] Install `express`, `socket.io`, `mongoose`, `dotenv`, `helmet`, `cookie-parser`, `bcrypt`, `jsonwebtoken`; dev: `eslint`, `supertest`, `mongodb-memory-server`
+- [ ] M1: `config.js` with required-key check, `db.js`, `logger.js`, `errors.js`, `security.js`
+- [ ] `server/index.js`: static `public/`, `GET /health`
+- [ ] `.env.example` with every key (section 5.1)
+- [ ] ESLint config and `npm run lint`
+- [ ] Test runner with one `/health` test against `mongodb-memory-server`
+- [ ] README stub: how to run locally
+
+Done when: `npm run dev` starts, `/health` returns `db: "up"`, lint and tests pass.
+
+### P1. Game engine offline
+
+Goal: the game is correct and fun before networking gets complicated. The first two sockets that connect join one hard-coded room, with no login yet.
+
+- [ ] `physics.js`: players move left and right, gravity, jump only from the sand, cannot cross the net or walls
+- [ ] `physics.js`: ball gravity, speed cap, collisions with players, net, walls and ceiling
+- [ ] `rules.js`: point when the ball touches sand, serve above the player who lost the point, win at 11 by 2 or at 15
+- [ ] `loop.js`: drift-corrected 30 ticks per second
+- [ ] `Room.js`: phases `waiting_ready`, `countdown`, `playing`, `point_pause`, `ended`
+- [ ] Input-only protocol: `input { seq, left, right, jump }` with a basic shape check
+- [ ] Broadcast `state` each tick
+- [ ] Client `render.js`: court, blobs, ball, score; draws the latest state as received
+- [ ] Client `input.js`: send on key change plus a 100 ms heartbeat
+- [ ] Tests: ball falls and bounces, ball off net, player cannot cross net, no double jump, 11-9 wins, 11-10 does not, 15-14 wins
+- [ ] Playtest and tune the constants in section 3.14
+
+Done when: a full match plays to the end in two tabs and feels right.
+
+### P2. Accounts and login
+
+Goal: every player has an account, and nothing in the game works without logging in.
+
+- [ ] `User` model with a unique lowercase username index
+- [ ] `password.js` (bcrypt cost 12) and `token.js` (JWT HS256, 24 h)
+- [ ] `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`
+- [ ] Validators and the generic login error
+- [ ] Rate limits for register and login
+- [ ] Cookie settings: `httpOnly`, `SameSite=Strict`, `Secure` in production
+- [ ] Reject auth POSTs that are not `Content-Type: application/json` (extra CSRF protection)
+- [ ] Client: login and register screens, logout button, username shown in the menu
+- [ ] Socket auth middleware, first version: reject sockets without a valid cookie
+- [ ] Tests: register works; duplicate username in any case is rejected; weak password rejected; wrong password gives the generic error; login rate limit works; `/me` without a cookie returns 401; a tampered JWT is rejected; no response ever contains a password hash
+
+Done when: two different accounts log in on two tabs and can still play the P1 match.
+
+### P3. Online multiplayer
+
+Goal: strangers find each other, and friends join by code.
+
+- [ ] M3 gateway: event routing, presence (one socket per user), basic schemas
+- [ ] `queue.js`: join, leave, `tryPair()` (oldest two, skip dead sockets, never pair a user with themselves)
+- [ ] `roomCodes.js` and `roomRegistry.js`
+- [ ] Private rooms: create, join with the checks in section 3.5, 10-minute idle delete
+- [ ] Random side assignment on the server; `match:found` to both
+- [ ] Ready and countdown flow
+- [ ] Result screen with Play again and Back to menu; ended rooms deleted after 2 idle minutes
+- [ ] Client: menu, searching screen with Cancel, create room (code and Copy button), join with code, error messages
+- [ ] Tests: queue pairs the oldest two; Cancel removes; the same user cannot queue twice; full room and bad code rejected; joining your own room rejected
+
+Done when: two machines on the same network pair through both the queue and a code, play, and rematch.
+
+### P4. Smooth play and reconnect
+
+Goal: good feel on real connections, and recovery from drops.
+
+- [ ] Compact state messages (numbers rounded to 1 decimal place)
+- [ ] Client `interpolation.js`: buffer, 100 ms delay, lerp; hold up to 250 ms, then show "Reconnecting..."
+- [ ] Ping display
+- [ ] Server `paused` phase on disconnect, 30-second deadline, `match:paused` to the other player
+- [ ] Rejoin: the same user connects again and is sent back to the room with the current state, a 3-second countdown, and `match:resumed`
+- [ ] Forfeit when the deadline passes; delete the room if both players are gone
+- [ ] Lag testing with DevTools throttling or a server-side delay wrapper at 150 and 250 ms
+- [ ] Tests with fake timers: pause on disconnect, resume on rejoin, forfeit at 30 s, another account cannot take the seat
+
+Done when: 150 ms of simulated lag looks smooth, and a reload mid-match resumes the same game.
+
+### P5. Stats and leaderboard
+
+Goal: matches count.
+
+- [ ] `Match` model and indexes (section 4.2)
+- [ ] `stats.service.recordMatch()` in a transaction. Transactions need a replica set: use MongoDB Atlas or a local single-node replica set, and `MongoMemoryReplSet` in tests.
+- [ ] Hook it to the room's `ended` phase, including forfeits
+- [ ] Skip matches with no points played
+- [ ] Leaderboard endpoints with pagination and the 10-second cache
+- [ ] Profile endpoint and recent matches per user
+- [ ] Client: leaderboard page (rank, username, wins, losses, win rate, matches), profile page, "You are #N" in the menu, updated stats on the result screen
+- [ ] Tests: a finished match writes one match document and updates both users once; a duplicate call changes nothing; forfeits counted correctly; leaderboard order and pagination correct; no password hash in any response
+
+Done when: playing matches moves players up and down the leaderboard correctly.
+
+### P6. Anti-cheat hardening and QA
+
+Goal: every cheating path is blocked and tested.
+
+- [ ] Strict schemas for every client event; unknown events and fields rejected
+- [ ] Input rate limit of 60 per second per socket; disconnect after 3 seconds over
+- [ ] Strike counter: 10 invalid messages disconnects
+- [ ] `seq` must increase; replays dropped
+- [ ] Room join limit of 5 attempts per minute per user
+- [ ] Code audit: no handler reads a side, position, score, winner or time from a client
+- [ ] Integration tests in `test/cheating.test.js` (section 5.4)
+- [ ] Full manual checklist (section 5.5) on two machines
+
+Done when: all tests pass and the manual checklist is complete.
+
+### P7. Release
+
+- [ ] README: description, screenshots, how to run, controls, architecture, anti-cheat summary
+- [ ] Optional deploy: a Node host with WebSocket support plus MongoDB Atlas, with secrets set there
+- [ ] Release checklist (section 5.6)
+- [ ] Tag `v1.0`
+
+---
+
+## 3. Runtime flows
+
+### 3.1 Player journey
+
+```mermaid
+stateDiagram-v2
+    [*] --> LoggedOut
+    LoggedOut --> Menu: register or log in
+    Menu --> LoggedOut: log out
+    Menu --> Leaderboard: view
+    Leaderboard --> Menu: back
+    Menu --> Queued: Find match
+    Queued --> Menu: Cancel
+    Menu --> WaitingInRoom: Create private room
+    Menu --> InMatch: Join with code
+    Queued --> InMatch: match:found
+    WaitingInRoom --> InMatch: opponent joins
+    InMatch --> Disconnected: connection drops
+    Disconnected --> InMatch: back within 30 s
+    Disconnected --> Menu: 30 s passed (forfeit loss)
+    InMatch --> Result: match:end (stats saved)
+    Result --> InMatch: Play again
+    Result --> Menu: Back to menu
+```
+
+### 3.2 Register and log in (F1)
+
+Register:
+
+1. Player fills in username, password and password confirmation. The client checks the rules for instant feedback.
+2. Client sends `POST /api/auth/register { username, password }`.
+3. Server validates again (never trust the client), checks the rate limit, and checks the username is free, ignoring case.
+4. Server hashes the password with bcrypt (cost 12) and creates the user with zeroed stats.
+5. Server signs a JWT `{ sub: userId, username }`, sets the `token` cookie, and returns `201 { username }`.
+6. Client goes to the menu.
+
+Log in:
+
+1. Client sends `POST /api/auth/login { username, password }`.
+2. Server checks the rate limits, finds the user, and compares the password with bcrypt.
+3. Wrong username or password: `401 { error: "invalid_credentials" }`, and the failure counts toward the per-username limit.
+4. Success: set the cookie and return `200 { username, stats }`.
+
+On every page load the client calls `GET /api/auth/me`. `200` goes to the menu; `401` shows the login screen.
+
+Log out: `POST /api/auth/logout` clears the cookie and closes the user's socket.
+
+### 3.3 Socket connection
+
+1. After login the client opens Socket.IO on the same origin; the browser sends the `token` cookie automatically.
+2. `authMiddleware` parses the cookie, verifies the JWT, and loads the user. On failure the connection is rejected with `unauthorized` and the client shows the login screen.
+3. `presence.js`: if the user already has a live socket, the old one gets `error { code: "logged_in_elsewhere" }` and is closed.
+4. If the user has a room that is `paused` waiting for them, go to the rejoin flow (3.10).
+
+### 3.4 Matchmaking queue (F2, F3)
+
+1. Player clicks **Find match**. Client emits `queue:join` with no payload; the server knows the user.
+2. Server rejects with `already_busy` if the user is already queued or in a room.
+3. Server adds the user to the queue; the client shows "Searching..." with Cancel.
+4. `tryPair()` runs after each join: while 2 or more users are queued, take the two oldest, drop entries with no live socket, and never pair a user with themselves.
+5. For a pair, the server creates a room with a new `matchId` and code, assigns sides at random (the client never chooses), joins both sockets, and emits `match:found { roomCode, side, opponent: { username, wins, losses } }`.
+6. Cancel emits `queue:leave`. Disconnecting while queued also removes the user.
+
+### 3.5 Private rooms (F4)
+
+Create: `room:create` → the server makes a 6-character code from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no `I`, `L`, `O`, `0` or `1`; about 1 billion codes), retries on collision, and replies `room:created { roomCode }`. The client shows the code with a Copy button. Empty rooms are deleted after 10 minutes.
+
+Join: `room:join { roomCode }` → the server checks, in order:
+
+1. Rate limit of 5 attempts per minute per user, else `rate_limited`.
+2. Format, existence, and not your own room, else `bad_code`. One reason covers all three, so guessing reveals nothing.
+3. A free slot, else `room_full`.
+
+Then sides are assigned at random and `match:found` goes to both.
+
+### 3.6 Match start
+
+1. Both clients show the court and "Press Enter when ready".
+2. Each emits `ready`. When both are ready the server broadcasts `countdown { seconds: 3 }`.
+3. After 3 seconds the phase is `playing`, the first serve goes above a random side, and the server records `startedAt`.
+
+### 3.7 One game tick (F5, F6, F7)
+
+Fixed step `TICK_MS = 1000 / 30` with drift correction. Each tick:
+
+1. **Inputs:** take each side's latest accepted key state, keeping the previous one if none arrived.
+2. **Players:** horizontal velocity from the left and right keys; jump only when on the sand; gravity; integrate; clamp to own half, sand and walls.
+3. **Ball:** gravity, integrate, cap speed.
+4. **Collisions:** ball vs players (push out along the contact normal, reflect, add some player velocity), ball vs net, ball vs walls and ceiling.
+5. **Scoring:** ball touches sand → the other side scores → `point_pause` for 1.5 s → serve above the side that lost the point.
+6. **Match end:** 11 with a 2-point lead, or 15 → `ended` (3.11).
+7. **Broadcast** `state`:
+
+```json
+{
+  "t": 1234,
+  "phase": "playing",
+  "ball": { "x": 400, "y": 120, "vx": 3.2, "vy": -1.1 },
+  "left": { "x": 200, "y": 380, "vx": 0, "vy": 0 },
+  "right": { "x": 600, "y": 380, "vx": -4, "vy": 0 },
+  "score": { "left": 3, "right": 5 },
+  "ack": { "left": 87, "right": 91 }
+}
+```
+
+`physics.step()` is pure, so it can be unit tested and replayed exactly.
+
+### 3.8 Input validation and anti-cheat pipeline
+
+The client sends key states only: `{ "seq": 92, "left": false, "right": true, "jump": false }`, on every key change and as a 100 ms heartbeat.
+
+Every message passes these checks in the gateway before it reaches the room:
+
+| # | Check | On failure |
+| --- | --- | --- |
+| 1 | Socket authenticated; user in a room whose phase accepts this event | Drop |
+| 2 | Rate limit (`input`: 60 per second; other events: 10 per second) | Drop; 3 s over the limit disconnects |
+| 3 | Exact shape: known event, exact fields, correct types | Drop and add a strike; 10 strikes disconnect |
+| 4 | `input.seq` greater than the last accepted one | Drop |
+| 5 | Side, room and user come from the server's records, never from the message | n/a |
+
+Server-wide defences:
+
+| Cheat attempt | Defence |
+| --- | --- |
+| Sending positions, ball or score | No such message exists; the server computes everything |
+| Moving too fast or jumping in mid-air | Speed cap and on-the-sand check inside physics |
+| Controlling the other player | Side is bound to the user on the server |
+| Claiming a win or editing stats | Only `stats.service` writes results, called by the room at `ended`; no client event or REST endpoint writes stats |
+| Flooding or huge messages | Rate limits, strike counter, `maxHttpBufferSize` of 1 KB |
+| Replaying old inputs | Increasing `seq` |
+| Guessing room codes | About 1 billion codes and 5 tries per minute |
+| Playing both sides | One socket per user; a user is never paired with themselves |
+| Stealing a login | `httpOnly` cookie (no JavaScript access), `SameSite=Strict`, 24 h JWT, HTTPS in production |
+| Brute-forcing passwords | bcrypt plus login rate limits |
+| Faking time | The server uses only its own clock |
+
+Known limits: a bot pressing keys looks like a person, and one person could farm wins with two accounts. If farming becomes a problem, stop counting results between the same two accounts after a few matches per day.
+
+### 3.9 Client rendering (F8, F13)
+
+1. Keep a buffer of recent `state` messages with their arrival times.
+2. Render 100 ms behind now, interpolating positions between the two surrounding states.
+3. If no newer state arrives, hold for up to 250 ms, then show "Reconnecting...".
+4. Draw sky, sand, net, blobs, ball, then the score with usernames at the top and the ping in a corner.
+5. Ping: `ping_check { id }` every 2 s; the server echoes `pong_check { id }`.
+
+### 3.10 Disconnect and rejoin (F9, F10)
+
+```mermaid
+sequenceDiagram
+    participant A as Player A (drops)
+    participant S as Server
+    participant B as Player B
+    A--xS: connection lost
+    S->>S: phase = paused, deadline = now + 30 s
+    S->>B: match:paused { who: A, secondsLeft: 30 }
+    A->>S: reconnects (same account cookie)
+    S->>S: user has a paused room waiting
+    S->>A: match:found + latest state
+    S->>A: countdown 3
+    S->>B: match:resumed + countdown 3
+    S->>S: phase = playing
+```
+
+1. On a disconnect mid-match: pause the loop, freeze the score, start a 30-second deadline.
+2. The other player sees "Waiting for opponent (N s)".
+3. Only the same account can rejoin. Logging in on another device also works, because the room is tied to the user, not the socket.
+4. On rejoin: send the state, run a 3-second countdown for both, then resume.
+5. If the deadline passes: `ended` with `forfeit: true`, and the player who left gets the loss.
+6. If both players are gone: the room is deleted at the deadline. If points were played, the player who left first gets the loss.
+
+### 3.11 Match end, stats and rematch (F11, F12)
+
+1. The server sets `ended`, stops the loop, and records `endedAt`.
+2. `stats.service.recordMatch(room)` runs in a transaction: insert the `Match`, then `$inc` the winner's `wins`, the loser's `losses`, and both players' `matchesPlayed`, `pointsFor` and `pointsAgainst`.
+3. The server emits `match:end { score, winner, forfeit, yourStats }`.
+4. The result screen shows the score, the winner, and the player's new wins and losses.
+5. Play again: both emit `rematch` → new `matchId`, score reset, same sides, back to ready and countdown.
+6. Back to menu or leaving: the other player sees "Opponent left" and the room is deleted. Ended rooms with no action are deleted after 2 minutes.
+
+### 3.12 Room state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> waiting_opponent: room:create
+    [*] --> waiting_ready: queue pair
+    waiting_opponent --> waiting_ready: second player joins
+    waiting_ready --> countdown: both ready
+    countdown --> playing: 3 s
+    playing --> point_pause: ball hits sand
+    point_pause --> playing: 1.5 s, serve
+    point_pause --> ended: win condition met
+    playing --> paused: player disconnects
+    point_pause --> paused: player disconnects
+    countdown --> paused: player disconnects
+    paused --> countdown: player rejoins
+    paused --> ended: 30 s passed (forfeit)
+    ended --> countdown: both rematch
+    ended --> [*]: leave or 2 min idle
+    waiting_opponent --> [*]: 10 min idle or creator leaves
+```
+
+Every handler checks `room.phase` first and ignores events that phase does not allow.
+
+### 3.13 Socket.IO events
+
+| Event | Direction | Payload | Allowed when |
+| --- | --- | --- | --- |
+| `queue:join` / `queue:leave` | C→S | none | menu / queued |
+| `room:create` | C→S | none | menu |
+| `room:created` | S→C | `roomCode` | after create |
+| `room:join` | C→S | `roomCode` | menu |
+| `match:found` | S→C | `roomCode`, `side`, `opponent` | room filled or rejoin |
+| `ready` | C→S | none | `waiting_ready` |
+| `countdown` | S→C | `seconds` | before play, after rejoin |
+| `input` | C→S | `seq`, `left`, `right`, `jump` | `countdown`, `playing`, `point_pause` |
+| `state` | S→C | see 3.7 | every tick unless paused |
+| `match:paused` / `match:resumed` | S→C | `who`, `secondsLeft` / none | opponent dropped / back |
+| `match:end` | S→C | `score`, `winner`, `forfeit`, `yourStats` | match over |
+| `rematch` | C→S | none | `ended` |
+| `leave` | C→S | none | any room phase |
+| `ping_check` / `pong_check` | both | `id` | any time |
+| `error` | S→C | `code` | any time |
+
+Error codes: `unauthorized`, `logged_in_elsewhere`, `already_busy`, `bad_code`, `room_full`, `rate_limited`, `invalid_message`.
+
+### 3.14 Tunable constants
+
+Starting values in `server/core/config.js`, tuned during P1 playtesting.
+
+| Name | Start | Notes |
+| --- | --- | --- |
+| `TICK_RATE` | 30 | per second |
+| `FIELD_W` x `FIELD_H` | 800 x 450 | logical units |
+| `GROUND_Y` / `NET_HEIGHT` | 400 / 120 | |
+| `GRAVITY` | 0.6 | units per tick² |
+| `PLAYER_SPEED` / `JUMP_VELOCITY` | 6 / -12 | units per tick |
+| `PLAYER_RADIUS` / `BALL_RADIUS` | 40 / 14 | |
+| `BALL_MAX_SPEED` | 16 | units per tick |
+| `POINTS_TO_WIN` / `WIN_BY` / `POINT_CAP` | 11 / 2 / 15 | |
+| `POINT_PAUSE_MS` / `REJOIN_WINDOW_MS` | 1500 / 30000 | |
+| `INTERP_DELAY_MS` | 100 | client |
+| `INPUT_RATE_LIMIT` / `JOIN_RATE_LIMIT` | 60 per s / 5 per min | |
+| `JWT_TTL` | 24 h | |
+
+---
+
+## 4. Data model and APIs
+
+### 4.1 `users` collection
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `_id` | ObjectId | |
+| `username` | string | as typed, for display |
+| `usernameLower` | string | unique index |
+| `passwordHash` | string | bcrypt; `select: false` so it is never returned by default |
+| `stats.wins` / `stats.losses` | number | default 0 |
+| `stats.matchesPlayed` | number | default 0 |
+| `stats.pointsFor` / `stats.pointsAgainst` | number | default 0 |
+| `createdAt` / `lastLoginAt` | Date | |
+
+Indexes: `{ usernameLower: 1 }` unique; `{ "stats.wins": -1, "stats.matchesPlayed": 1 }` for the leaderboard.
+
+### 4.2 `matches` collection
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `_id` | ObjectId | |
+| `matchId` | string | unique index; makes saving idempotent |
+| `roomCode` | string | |
+| `type` | `"queue"` or `"private"` | |
+| `players` | array of `{ userId, username, side, score }` | always 2 |
+| `winnerId` | ObjectId | |
+| `forfeit` | boolean | |
+| `startedAt` / `endedAt` | Date | |
+| `durationMs` | number | |
+
+Indexes: `{ matchId: 1 }` unique; `{ "players.userId": 1, endedAt: -1 }` for a user's history; `{ endedAt: -1 }` for recent matches.
+
+### 4.3 REST API
+
+| Method and path | Login needed | Returns |
+| --- | --- | --- |
+| `POST /api/auth/register` | no | `201 { username }`, sets cookie |
+| `POST /api/auth/login` | no | `200 { username, stats }`, sets cookie |
+| `POST /api/auth/logout` | yes | `204`, clears cookie |
+| `GET /api/auth/me` | yes | `{ username, stats, rank }` |
+| `GET /api/leaderboard?page=1&limit=20` | no | `{ page, total, players: [{ rank, username, wins, losses, matchesPlayed, winRate }] }`, `limit` at most 50 |
+| `GET /api/users/:username` | no | public profile: username, stats, rank, joined date |
+| `GET /api/users/:username/matches?limit=10` | no | that user's recent matches |
+| `GET /api/matches/recent?limit=10` | no | latest matches overall |
+| `GET /health` | no | `{ ok, db }` |
+
+All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `404`, `409` (username taken), `429` (rate limited), `500`.
+
+---
+
+## 5. Development process
+
+### 5.1 Setup
+
+You need Node.js LTS (22.x or newer), Git, and MongoDB. A free MongoDB Atlas cluster is recommended because it supports transactions; a local MongoDB run as a single-node replica set also works.
+
+```bash
+git clone <repo-url> volleyball
+cd volleyball
+npm install
+cp .env.example .env
+npm run dev        # http://localhost:3000
+```
+
+| `.env` key | Example | Purpose |
+| --- | --- | --- |
+| `PORT` | `3000` | |
+| `MONGODB_URI` | `mongodb+srv://...` | database connection |
+| `JWT_SECRET` | 64 random hex characters | signs login tokens; never commit it |
+| `NODE_ENV` | `development` | `production` turns on `Secure` cookies and hides debug logs |
+
+Generate a secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+
+npm scripts: `dev` (auto-reload), `start`, `test`, `test:unit`, `test:integration`, `lint`.
+
+### 5.2 Repository layout
+
+```
+volleyball/
+├── server/
+│   ├── index.js
+│   ├── core/          # M1: config, db, logger, errors, security
+│   ├── auth/          # M2: user model, routes, service, password, token, requireAuth, validators
+│   ├── gateway/       # M3: socket setup, authMiddleware, schemas, rateLimiter, strikes, presence
+│   ├── matchmaking/   # M4: queue, roomCodes, roomRegistry
+│   ├── game/          # M5 and M6 server side: physics, rules, Room, loop
+│   ├── stats/         # M7: match model, stats service
+│   └── leaderboard/   # M8: routes, service
+├── public/            # M9
+│   ├── index.html
+│   ├── style.css
+│   └── js/
+│       ├── main.js
+│       ├── api.js
+│       ├── screens/   # login, register, menu, queue, room, result, leaderboard, profile
+│       ├── game/      # render, input
+│       ├── net/       # socket, interpolation, ping
+│       └── shared/    # constants
+├── test/
+│   ├── unit/          # physics, rules, validators, roomCodes, rateLimiter, queue
+│   ├── integration/   # auth, matchmaking, rejoin, stats, leaderboard
+│   └── cheating.test.js
+├── .env.example
+├── .eslintrc.json
+├── package.json
+└── README.md
+```
+
+### 5.3 Git workflow
+
+- `main` always runs. Work on branches named by module: `feat/m5-physics`, `feat/m2-login`, `fix/m6-rejoin-timer`.
+- Small commits, for example `feat(auth): add login rate limit`.
+- Before a pull request: `npm run lint && npm test` pass and you have played one match in two windows.
+- Pull request text: what changed, module and requirement IDs, how you tested it.
+- Squash merge, delete the branch, and tag at the end of each phase.
+
+Definition of done for any task:
+
+- [ ] Code is in the right module folder and lint passes
+- [ ] New logic has unit tests, and all tests pass
+- [ ] Tested by hand in two windows
+- [ ] No client input can change positions, score, results or stats directly
+- [ ] No secrets or password hashes in logs or responses
+
+### 5.4 Testing
+
+| Level | Tool | Covers | When |
+| --- | --- | --- | --- |
+| Unit | `node --test` or Jest | physics, rules, validators, codes, rate limiter, queue | every change |
+| Integration | Supertest for REST, Socket.IO client, `MongoMemoryReplSet` | auth, matchmaking, rejoin, stats transaction, leaderboard | before each PR |
+| Cheating | Socket.IO client and Supertest | the list below | from P6, then before each PR |
+| Manual | two windows, then two machines | feel, visuals, lag, edge cases | end of each phase |
+
+`test/cheating.test.js` must prove that:
+
+- a socket with no cookie, or a tampered JWT, is rejected
+- position, score or winner fields in `input` are rejected and nothing moves
+- made-up events like `match:end` or `stats:update` from a client do nothing
+- 500 inputs in one second are mostly dropped and the socket is disconnected
+- an old `seq` is ignored
+- 20 room codes in a minute are rate limited after 5
+- a second socket for the same user closes the first
+- a user is never paired with themselves
+- no REST endpoint can change stats
+- 20 wrong passwords for one username are rate limited
+
+### 5.5 Manual checklist (each phase from P3 on)
+
+- [ ] Register, log out, log in again; a wrong password shows the generic error
+- [ ] Full match to 11; win by 2 and the 15 cap both work
+- [ ] Queue pairing and Cancel
+- [ ] Private room: create, copy, join, wrong code, full room
+- [ ] Reload one tab mid-match: it resumes after the countdown
+- [ ] Close one tab for 30 s: the other player wins by forfeit
+- [ ] Stats and leaderboard update correctly after each case above
+- [ ] Rematch and Back to menu
+- [ ] Smooth and readable at 150 ms simulated lag
+
+### 5.6 Release checklist
+
+- [ ] Lint and all tests pass on a clean clone
+- [ ] `.env` is not in Git; `.env.example` is complete
+- [ ] Fresh `JWT_SECRET` in the deployed environment; `NODE_ENV=production`; HTTPS on
+- [ ] Database indexes created
+- [ ] Manual checklist passed on the deployed URL (if deployed)
+- [ ] README with screenshots; tag `v1.0`
+
+---
+
+## 6. Open questions
+
+- Match length: first to 11, win by 2, cap 15. Keep it?
+- Rank by total wins (simple) or by an Elo rating (fairer, a bit more work in M7)?
+- Deploy online at the end, or run locally only?
+- New private GitHub repo, or an existing one?
