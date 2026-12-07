@@ -14,12 +14,17 @@ export const PHASES = Object.freeze({
   COUNTDOWN: 'countdown',
   PLAYING: 'playing',
   POINT_PAUSE: 'point_pause',
+  PAUSED: 'paused',
   ENDED: 'ended',
 });
 
-const INPUT_PHASES = new Set([PHASES.COUNTDOWN, PHASES.PLAYING, PHASES.POINT_PAUSE]);
+// A match is running in these phases: input is accepted, and a disconnect
+// pauses it instead of closing the room (workflow.md 3.10, 3.12).
+const RUNNING = new Set([PHASES.COUNTDOWN, PHASES.PLAYING, PHASES.POINT_PAUSE]);
+const INPUT_PHASES = RUNNING;
 const NO_KEYS = Object.freeze({ left: false, right: false, jump: false });
 const SIDES = ['left', 'right'];
+const otherSide = (side) => (side === 'left' ? 'right' : 'left');
 
 // Compact state messages: every number rounded to 1 decimal place (M6).
 // Rounding only touches what is sent; the simulation keeps full precision.
@@ -68,10 +73,23 @@ export class Room {
     this.winner = null;
     this.startedAt = null;
     this.endedAt = null;
+    this.away = new Map(); // side -> rejoin deadline (ms), while paused
+    this.pendingServe = null; // serve side owed when a point_pause is interrupted
+    this.lastResult = null; // the match:end payload, re-sent on rejoin
   }
 
   sideOf(id) {
     return SIDES.find((side) => this.seats[side] === id) ?? null;
+  }
+
+  // Running or paused: leaving now is a forfeit, dropping now is a pause.
+  get inMatch() {
+    return RUNNING.has(this.phase) || this.phase === PHASES.PAUSED;
+  }
+
+  isAway(id) {
+    const side = this.sideOf(id);
+    return side !== null && this.away.has(side);
   }
 
   get playerCount() {
@@ -111,7 +129,7 @@ export class Room {
   // with a new matchId and score starts straight away, same sides, no ready step.
   rematch(id) {
     const side = this.sideOf(id);
-    if (!side || this.phase !== PHASES.ENDED) return;
+    if (!side || this.phase !== PHASES.ENDED || this.lastResult?.forfeit) return;
     this.rematchSides.add(side);
     if (this.rematchSides.size < 2) return;
     this.matchId = this.newMatchId();
@@ -119,9 +137,70 @@ export class Room {
     this.startCountdown();
   }
 
+  // A player dropped (closed tab, lost connection): freeze everything and
+  // give them REJOIN_WINDOW_MS to come back (workflow.md 3.10). Allowed while
+  // the match runs, or while paused if the other player drops too.
+  disconnect(id) {
+    const side = this.sideOf(id);
+    if (!side || this.away.has(side)) return false;
+    if (!RUNNING.has(this.phase) && this.phase !== PHASES.PAUSED) return false;
+    if (this.phase !== PHASES.PAUSED) {
+      this.loop.stop();
+      this.clearPhaseTimer();
+      this.phase = PHASES.PAUSED;
+    }
+    this.inputs[side] = NO_KEYS;
+    this.away.set(side, this.now() + this.C.REJOIN_WINDOW_MS);
+    this.broadcast('match:paused', { who: side, secondsLeft: Math.round(this.C.REJOIN_WINDOW_MS / 1000) });
+    this.broadcastState();
+    this.armDeadline();
+    return true;
+  }
+
+  // The same user is back. When nobody is away any more: a 3-second
+  // countdown for both, then play goes on from the frozen state.
+  rejoin(id) {
+    const side = this.sideOf(id);
+    if (!side || this.phase !== PHASES.PAUSED || !this.away.has(side)) return false;
+    this.away.delete(side);
+    this.inputs[side] = NO_KEYS;
+    this.ack[side] = 0; // the rejoining client counts seq from 0 again
+    if (this.away.size > 0) {
+      this.armDeadline();
+      return true;
+    }
+    if (this.pendingServe) {
+      this.state = serveState(this.state, this.pendingServe, this.C);
+      this.pendingServe = null;
+    }
+    this.broadcast('match:resumed');
+    this.beginCountdown();
+    return true;
+  }
+
+  // A deliberate leave (Leave match, Back to menu, Log out) during a match:
+  // the leaver loses at once.
+  forfeit(id) {
+    const side = this.sideOf(id);
+    if (!side || !this.inMatch) return false;
+    this.end(otherSide(side), { forfeit: true });
+    return true;
+  }
+
+  // The first player to drop loses when their deadline passes.
+  armDeadline() {
+    const [side, at] = [...this.away].sort((a, b) => a[1] - b[1])[0];
+    this.setPhaseTimer(() => this.end(otherSide(side), { forfeit: true }), Math.max(0, at - this.now()));
+  }
+
   startCountdown() {
     const serveSide = this.random() < 0.5 ? 'left' : 'right';
     this.state = initialState(serveSide, this.C);
+    this.beginCountdown();
+  }
+
+  // Countdown, then playing; the state (positions, ball) is kept.
+  beginCountdown() {
     this.phase = PHASES.COUNTDOWN;
     this.broadcast('countdown', { seconds: Math.round(this.C.COUNTDOWN_MS / 1000) });
     this.broadcastState();
@@ -153,22 +232,25 @@ export class Room {
       return;
     }
     this.phase = PHASES.POINT_PAUSE;
-    const serveSide = nextServeSide(scorer);
+    this.pendingServe = nextServeSide(scorer);
     this.setPhaseTimer(() => {
-      this.state = serveState(this.state, serveSide, this.C);
+      this.state = serveState(this.state, this.pendingServe, this.C);
+      this.pendingServe = null;
       this.phase = PHASES.PLAYING;
     }, this.C.POINT_PAUSE_MS);
   }
 
-  end(won) {
+  end(won, { forfeit = false } = {}) {
     this.phase = PHASES.ENDED;
     this.winner = won;
     this.endedAt = this.now();
+    this.pendingServe = null;
     this.loop.stop();
     this.clearPhaseTimer();
+    this.lastResult = { score: { ...this.score }, winner: won, forfeit };
     this.broadcastState();
-    this.broadcast('match:end', { score: { ...this.score }, winner: won, forfeit: false });
-    this.onEnded(won);
+    this.broadcast('match:end', { ...this.lastResult, score: { ...this.score } });
+    this.onEnded(won, forfeit);
   }
 
   setPhaseTimer(fn, ms) {

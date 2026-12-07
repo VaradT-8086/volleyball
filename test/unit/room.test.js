@@ -327,3 +327,162 @@ describe('Room (P3: matchmaking, sides, ready, rematch)', () => {
     assert.equal(ctx.room.phase, PHASES.ENDED);
   });
 });
+
+describe('Room (P4: pause, rejoin, forfeit)', () => {
+  const W = GAME.REJOIN_WINDOW_MS;
+  let t;
+  const now = () => t;
+  beforeEach(() => {
+    t = 1_000_000;
+  });
+
+  // 'a' is left and 'b' right (random 0.1); countdown done, playing.
+  const live = () => playing({ now });
+  const events = (ctx, event) => ctx.sent.filter((m) => m.event === event).map((m) => m.payload);
+
+  test('a disconnect mid-match pauses: loop stopped, score frozen, match:paused to the room', () => {
+    const p = live();
+    p.room.score = { left: 3, right: 2 };
+    p.room.setInput('a', keys({ right: true, seq: 9 }));
+    assert.equal(p.room.disconnect('a'), true);
+    assert.equal(p.room.phase, PHASES.PAUSED);
+    assert.equal(p.loop().running, false);
+    assert.deepEqual(p.last('match:paused'), { who: 'left', secondsLeft: W / 1000 });
+    assert.equal(p.last('state').phase, PHASES.PAUSED);
+    assert.deepEqual(p.timers.pending.map((x) => x.ms), [W], 'only the rejoin deadline');
+    assert.deepEqual(p.room.inputs.left, { left: false, right: false, jump: false }, 'keys released');
+
+    p.room.setInput('b', keys({ left: true, seq: 4 }));
+    assert.deepEqual(p.room.inputs.right, { left: false, right: false, jump: false }, 'no input while paused');
+    p.room.ready('b');
+    p.room.rematch('b');
+    assert.equal(p.room.phase, PHASES.PAUSED);
+    assert.deepEqual(p.room.score, { left: 3, right: 2 });
+  });
+
+  test('rejoin: match:resumed, a countdown that keeps the state, then playing', () => {
+    const p = live();
+    p.room.score = { left: 4, right: 1 };
+    p.room.state = { ...p.room.state, ball: { x: 321, y: 111, vx: 2, vy: -3 } };
+    p.room.disconnect('b');
+    p.room.ack.right = 50;
+    assert.equal(p.room.rejoin('b'), true);
+    assert.equal(events(p, 'match:resumed').length, 1);
+    assert.equal(p.room.phase, PHASES.COUNTDOWN);
+    assert.deepEqual(p.last('countdown'), { seconds: 3 });
+    assert.equal(p.loop().running, true);
+    assert.deepEqual(p.room.state.ball, { x: 321, y: 111, vx: 2, vy: -3 }, 'no new serve');
+    assert.deepEqual(p.room.score, { left: 4, right: 1 });
+    assert.equal(p.room.ack.right, 0, 'the new client starts its seq at 0');
+    assert.deepEqual(p.timers.pending.map((x) => x.ms), [GAME.COUNTDOWN_MS], 'deadline cancelled');
+    p.timers.fireAll();
+    assert.equal(p.room.phase, PHASES.PLAYING);
+  });
+
+  test('a pause during point_pause still gives the owed serve on resume', () => {
+    const p = live();
+    dropBallOn(p.room, 'left');
+    p.loop().tick();
+    assert.equal(p.room.phase, PHASES.POINT_PAUSE);
+    p.room.disconnect('a');
+    p.room.rejoin('a');
+    assert.equal(p.room.state.ball.x, spawnX('left'), 'left lost the point, so left serves');
+    p.timers.fireAll();
+    assert.equal(p.room.phase, PHASES.PLAYING);
+  });
+
+  test('the deadline passing is a forfeit: the player who stayed wins', () => {
+    const p = live();
+    p.room.score = { left: 5, right: 7 };
+    p.room.disconnect('b');
+    p.timers.fireAll();
+    assert.equal(p.room.phase, PHASES.ENDED);
+    assert.deepEqual(p.last('match:end'), { score: { left: 5, right: 7 }, winner: 'left', forfeit: true });
+    assert.deepEqual(p.room.lastResult, p.last('match:end'));
+    assert.equal(p.room.rejoin('b'), false, 'too late');
+  });
+
+  test('another account cannot take the seat', () => {
+    const p = live();
+    p.room.disconnect('a');
+    assert.equal(p.room.rejoin('stranger'), false);
+    assert.equal(p.room.rejoin('b'), false, 'b never left');
+    assert.equal(p.room.phase, PHASES.PAUSED);
+    assert.equal(p.room.sideOf('stranger'), null);
+  });
+
+  test('both away: one back stays paused; the first to leave loses at their deadline', () => {
+    const p = live();
+    p.room.disconnect('a'); // a's deadline: t + W
+    t += 10_000;
+    p.room.disconnect('b'); // b's deadline: t + 10 s + W
+    assert.deepEqual(events(p, 'match:paused').map((m) => m.who), ['left', 'right']);
+    assert.equal(p.timers.pending.at(-1).ms, W - 10_000, 'a goes first');
+
+    p.timers.fireAll();
+    assert.equal(p.room.phase, PHASES.ENDED);
+    assert.equal(p.last('match:end').winner, 'right', 'a left first, so a loses');
+
+    const q = live();
+    q.room.disconnect('a');
+    t += 10_000;
+    q.room.disconnect('b');
+    q.room.rejoin('a');
+    assert.equal(q.room.phase, PHASES.PAUSED, 'b is still away');
+    assert.equal(events(q, 'match:resumed').length, 0);
+    assert.equal(q.timers.pending.at(-1).ms, W, "re-armed for b's deadline");
+    q.room.rejoin('b');
+    assert.equal(q.room.phase, PHASES.COUNTDOWN);
+  });
+
+  test('a deliberate leave forfeits at once in countdown, playing, point_pause and paused', () => {
+    const c = setup({ now });
+    c.room.seatPlayers('a', 'b');
+    c.room.ready('a');
+    c.room.ready('b');
+    assert.equal(c.room.forfeit('a'), true);
+    assert.deepEqual(c.last('match:end'), { score: { left: 0, right: 0 }, winner: 'right', forfeit: true });
+
+    const p = live();
+    p.room.forfeit('b');
+    assert.equal(p.last('match:end').winner, 'left');
+
+    const q = live();
+    dropBallOn(q.room, 'left');
+    q.loop().tick();
+    q.room.forfeit('a');
+    assert.deepEqual(q.last('match:end'), { score: { left: 0, right: 1 }, winner: 'right', forfeit: true });
+    assert.equal(q.timers.pending.length, 0, 'no serve timer left');
+
+    const r = live();
+    r.room.disconnect('a');
+    r.room.forfeit('b'); // b leaves on purpose while a is away
+    assert.equal(r.last('match:end').winner, 'left');
+    assert.equal(r.timers.pending.length, 0);
+  });
+
+  test('no pause or forfeit before the match starts or after it ends', () => {
+    const c = setup({ now });
+    c.room.seatPlayers('a', 'b');
+    assert.equal(c.room.disconnect('a'), false);
+    assert.equal(c.room.forfeit('a'), false);
+    assert.equal(c.room.phase, PHASES.WAITING_READY);
+
+    const p = live();
+    p.room.score = { left: 10, right: 0 };
+    dropBallOn(p.room, 'right');
+    p.loop().tick();
+    assert.equal(p.room.phase, PHASES.ENDED);
+    assert.equal(p.room.disconnect('a'), false);
+    assert.equal(p.room.forfeit('a'), false);
+    assert.equal(p.last('match:end').forfeit, false);
+  });
+
+  test('no rematch after a forfeit', () => {
+    const p = live();
+    p.room.forfeit('a');
+    p.room.rematch('a');
+    p.room.rematch('b');
+    assert.equal(p.room.phase, PHASES.ENDED);
+  });
+});
