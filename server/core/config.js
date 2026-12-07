@@ -21,6 +21,9 @@ export const GAME = Object.freeze({
   BALL_MAX_SPEED: 16,
   BALL_BOUNCE: 0.9, // restitution off walls, ceiling and net
   HIT_BOOST: 0.5, // share of player velocity added to the ball on contact
+  MAX_TOUCHES: 6, // per side before the ball crosses the net; the 7th is a fault
+  TOUCH_COOLDOWN_TICKS: 5, // ticks without contact before contact again is a new touch
+  MAX_SIDE_TIME_MS: 12000, // ball on one side longer than this without crossing: a fault
   POINTS_TO_WIN: 11,
   WIN_BY: 2,
   POINT_CAP: 15,

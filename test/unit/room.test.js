@@ -831,3 +831,80 @@ describe('Room (P6: pause budget per player per match)', () => {
     assert.equal(q.room.isAway('b'), true);
   });
 });
+
+describe('Room (P6: touch limit and ball held)', () => {
+  test('a player standing still under the serve loses the point once it has bounced on them 7 times', () => {
+    const p = playing(); // random 0.1: the first serve is above left ('a')
+    assert.equal(p.room.state.ball.x, spawnX('left'));
+    let bounces = 0;
+    let wasTouching = false;
+    while (p.room.phase === PHASES.PLAYING) {
+      p.loop().tick();
+      const touching = p.room.state.contact?.left === true;
+      if (touching && !wasTouching) bounces += 1;
+      wasTouching = touching;
+      assert.ok(bounces <= GAME.MAX_TOUCHES + 1, 'stopped at the 7th touch');
+    }
+    assert.equal(bounces, GAME.MAX_TOUCHES + 1);
+    assert.equal(p.room.phase, PHASES.POINT_PAUSE);
+    assert.deepEqual(p.room.score, { left: 0, right: 1 });
+    assert.equal(p.last('state').fault, 'touches');
+    assert.equal(p.room.snapshot().fault, 'touches');
+
+    p.timers.fireAll(); // the serve
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.equal('fault' in p.room.snapshot(), false, 'only during point_pause');
+    assert.equal(p.room.state.ball.x, spawnX('left'), 'left lost the point, so left serves');
+    assert.deepEqual(p.room.state.rally.touches, { left: 0, right: 0 }, 'reset on the serve');
+  });
+
+  test('the ball resting on a blob for over 12 s gives the point to the other side ("held")', () => {
+    const p = playing();
+    const blob = p.room.state.left;
+    p.room.state = {
+      ...p.room.state,
+      ball: { x: blob.x, y: blob.y - GAME.PLAYER_RADIUS - GAME.BALL_RADIUS, vx: 0, vy: 0 },
+    };
+    for (let i = 0; i < 360; i += 1) p.loop().tick();
+    assert.equal(p.room.phase, PHASES.PLAYING, 'exactly 12 s is still allowed');
+    assert.equal(p.room.state.rally.touches.left, 1, 'resting is one touch');
+    p.loop().tick();
+    assert.equal(p.room.phase, PHASES.POINT_PAUSE);
+    assert.deepEqual(p.room.score, { left: 0, right: 1 });
+    assert.equal(p.last('state').fault, 'held');
+  });
+
+  test('a point on the sand has no fault', () => {
+    const p = playing();
+    dropBallOn(p.room, 'right');
+    p.loop().tick();
+    assert.equal(p.room.phase, PHASES.POINT_PAUSE);
+    assert.equal('fault' in p.last('state'), false);
+  });
+
+  test('the touch count and side timer are frozen while paused and through the resume countdown', () => {
+    const p = playing({ now: () => 1_000_000 });
+    for (let i = 0; i < 60; i += 1) p.loop().tick(); // the serve has bounced once
+    const rally = structuredClone(p.room.state.rally);
+    assert.equal(rally.touches.left, 1);
+    p.room.disconnect('a');
+    p.loop().tick();
+    p.room.rejoin('a');
+    p.loop().tick(); // countdown
+    p.timers.fireAll();
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.deepEqual(p.room.state.rally, rally);
+  });
+
+  test('a normal rally across the net never trips the limits', () => {
+    const p = playing();
+    // The ball crosses the net every few ticks: never 7 touches or 12 s on one side.
+    for (let i = 0; i < 2000; i += 1) {
+      const toLeft = Math.floor(i / 30) % 2 === 0;
+      p.room.state = { ...p.room.state, ball: { x: toLeft ? 200 : 600, y: 100, vx: 0, vy: 0 } };
+      p.loop().tick();
+    }
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.deepEqual(p.room.score, { left: 0, right: 0 });
+  });
+});

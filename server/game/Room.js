@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { GAME } from '../core/config.js';
 import { createLoop as defaultCreateLoop } from './loop.js';
 import { step, stepPlayers } from './physics.js';
-import { addPoint, initialState, nextServeSide, scorerFor, serveState, winner } from './rules.js';
+import { addPoint, initialState, nextServeSide, scorerFor, serveState, trackRally, winner } from './rules.js';
 
 export const PHASES = Object.freeze({
   WAITING_OPPONENT: 'waiting_opponent',
@@ -80,6 +80,7 @@ export class Room {
     this.budget = { left: { pauses: 0, usedMs: 0 }, right: { pauses: 0, usedMs: 0 } };
     this.accruedAt = this.now();
     this.pendingServe = null; // serve side owed when a point_pause is interrupted
+    this.fault = null; // 'touches' or 'held' when the last point was a rally fault
     this.lastResult = null; // the match:end payload, re-sent on rejoin
   }
 
@@ -241,6 +242,7 @@ export class Room {
     if (this.pendingServe) {
       this.state = serveState(this.state, this.pendingServe, this.C);
       this.pendingServe = null;
+      this.fault = null;
     }
     this.broadcast('match:resumed');
     this.beginCountdown();
@@ -350,6 +352,15 @@ export class Room {
       if (this.state.landed) {
         this.scorePoint(scorerFor(this.state.landed));
         if (this.phase === PHASES.ENDED) return;
+      } else {
+        // Rally limits (workflow.md 3.7): too many touches, or the ball held
+        // on one side too long, is a point for the other side.
+        const { rally, fault } = trackRally(this.state.rally, this.state.ball, this.state.contact, this.C);
+        this.state = { ...this.state, rally };
+        if (fault) {
+          this.scorePoint(otherSide(fault.side), fault.fault);
+          if (this.phase === PHASES.ENDED) return;
+        }
       }
     } else if (this.phase === PHASES.POINT_PAUSE) {
       this.state = stepPlayers(this.state, this.inputs, this.C);
@@ -357,8 +368,11 @@ export class Room {
     this.broadcastState();
   }
 
-  scorePoint(scorer) {
+  // `fault`: null when the ball touched the sand, or the rally fault that
+  // gave the point ('touches' or 'held'), sent in `state` during point_pause.
+  scorePoint(scorer, fault = null) {
     this.score = addPoint(this.score, scorer);
+    this.fault = fault;
     const won = winner(this.score, this.C);
     if (won) {
       this.end(won);
@@ -369,6 +383,7 @@ export class Room {
     this.setPhaseTimer(() => {
       this.state = serveState(this.state, this.pendingServe, this.C);
       this.pendingServe = null;
+      this.fault = null;
       this.phase = PHASES.PLAYING;
     }, this.C.POINT_PAUSE_MS);
   }
@@ -430,6 +445,8 @@ export class Room {
       right: body(this.state.right),
       score: { ...this.score },
       ack: { ...this.ack },
+      // Why the last point was given, only while its point_pause lasts.
+      ...(this.fault && this.phase === PHASES.POINT_PAUSE && { fault: this.fault }),
     };
   }
 

@@ -87,7 +87,7 @@ The server runs the whole game. Clients only send key states (`left`, `right`, `
   - a rate limit: inputs 60 per second, other events 10 per second; extra messages are dropped
   - inputs with an old or repeated `seq` are ignored
 - **Breaking the rules**: a sustained flood (3 seconds' worth of extra messages) or 10 strikes removes the socket. A match in progress is lost at once by forfeit, and the result is saved.
-- **Stalling**: at most 3 pauses and 60 s of pause per player per match. After that a disconnect no longer pauses: the match plays on without them (their blob stands still), and after 30 s away they lose by forfeit. A pause never changes the ball, the score or the serve.
+- **Stalling**: at most 3 pauses and 60 s of pause per player per match. After that a disconnect no longer pauses: the match plays on without them (their blob stands still), and after 30 s away they lose by forfeit. A pause never changes the ball, the score or the serve. Keeping the ball on your own side doesn't work either: the 7th touch before it crosses the net, or 12 s on one side, gives the point to the opponent (checked by the server every tick).
 - **Room codes**: about 887 million of them, and 5 join attempts per minute.
 - **Other rules**: one live socket per account, you are never paired with yourself, and at most 5 counted matches per day between the same two accounts.
 
@@ -108,6 +108,13 @@ Known limits:
 | Esc | leave the match (asks first) |
 
 Each player controls their own blob. Keys are released when the tab loses focus.
+
+### Game rules
+
+- The ball touching the sand on your half is a point for your opponent. The next serve goes above the player who lost the point.
+- First to 11 with a 2-point lead wins, or the first to 15.
+- Each side may touch the ball at most 6 times before it crosses the net. One bounce is one touch, and the serve landing on you is the first. The 7th touch is a point for the opponent ("Too many touches").
+- A ball kept on one side for more than 12 s is a point for the opponent ("Ball held too long").
 
 ## Scripts
 

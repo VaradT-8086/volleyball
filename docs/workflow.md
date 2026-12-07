@@ -271,7 +271,7 @@ Goal: the game is correct and fun before networking gets complicated. The first 
 
 - [ ] `physics.js`: players move left and right, gravity, jump only from the sand, cannot cross the net or walls
 - [ ] `physics.js`: ball gravity, speed cap, collisions with players, net, walls and ceiling
-- [ ] `rules.js`: point when the ball touches sand, serve above the player who lost the point, win at 11 by 2 or at 15
+- [ ] `rules.js`: point when the ball touches sand, serve above the player who lost the point, win at 11 by 2 or at 15 (P6 adds the rally limits: at most 6 touches per side before the ball crosses the net, and at most 12 s on one side; 3.7)
 - [ ] `loop.js`: drift-corrected 30 ticks per second
 - [ ] `Room.js`: phases `waiting_ready`, `countdown`, `playing`, `point_pause`, `ended`
 - [ ] Input-only protocol: `input { seq, left, right, jump }` with a basic shape check
@@ -466,6 +466,12 @@ Fixed step `TICK_MS = 1000 / 30` with drift correction. Each tick:
 3. **Ball:** gravity, integrate, cap speed.
 4. **Collisions:** ball vs players (push out along the contact normal, reflect, add some player velocity), ball vs net, ball vs walls and ceiling.
 5. **Scoring:** ball touches sand → the other side scores → `point_pause` for 1.5 s → serve above the side that lost the point.
+   **Rally limits (P6),** so nobody can stall by keeping the ball on their own side. If the ball did not touch the sand this tick:
+   - **Touch limit:** each side may touch the ball at most `MAX_TOUCHES` (6) times before it crosses the net. A touch counts only when contact starts after at least `TOUCH_COOLDOWN_TICKS` (5) ticks without contact with that blob, so one bounce, or a ball resting on a blob, is one touch. The serve hitting the server is touch 1. The 7th touch gives the point to the opponent, with fault `touches`.
+   - **Backstop:** if the ball stays on one side (by its centre) for more than `MAX_SIDE_TIME_MS` (12 s, 360 ticks) without crossing the net, the opponent gets the point, with fault `held`.
+   - **Resets:** both counts reset when the ball crosses the net, and the whole rally resets on every serve. They are counted in `playing` ticks only, so they are frozen during `paused`, the countdown and `point_pause`.
+   - **The point:** a fault leads to `point_pause` (or `ended`) like any point, and the next serve goes to the side that lost it. During that `point_pause`, `state` carries `fault: "touches"` or `"held"`, and the client shows "Too many touches" or "Ball held too long".
+   - There is no "two touches in a row" rule: it does not fit 1 vs 1.
 6. **Match end:** 11 with a 2-point lead, or 15 → `ended` (3.11).
 7. **Broadcast** `state`:
 
@@ -481,7 +487,9 @@ Fixed step `TICK_MS = 1000 / 30` with drift correction. Each tick:
 }
 ```
 
-`physics.step()` is pure, so it can be unit tested and replayed exactly.
+`fault` (`"touches"` or `"held"`) is added to `state` only during a `point_pause` that a rally fault caused (step 5).
+
+`physics.step()` is pure, so it can be unit tested and replayed exactly. So is `rules.trackRally()`, which applies the rally limits.
 
 ### 3.8 Input validation and anti-cheat pipeline
 
@@ -516,6 +524,7 @@ Server-wide defences:
 | --- | --- |
 | Sending positions, ball or score | No such message exists; the server computes everything |
 | Moving too fast or jumping in mid-air | Speed cap and on-the-sand check inside physics |
+| Stalling by keeping the ball on your side | At most 6 touches per side before the ball crosses the net, and at most 12 s on one side; either fault gives the point to the opponent (3.7) |
 | Controlling the other player | Side is bound to the user on the server |
 | Claiming a win or editing stats | Only `stats.service` writes results, called by the room at `ended`; no client event or REST endpoint writes stats |
 | Flooding or huge messages | Rate limits, strike counter, `maxHttpBufferSize` of 1 KB; a flood or 10 strikes removes the socket and forfeits its match |
@@ -616,7 +625,7 @@ stateDiagram-v2
     waiting_opponent --> waiting_ready: second player joins
     waiting_ready --> countdown: both ready
     countdown --> playing: 3 s
-    playing --> point_pause: ball hits sand
+    playing --> point_pause: ball hits sand, or a rally fault (touches / held)
     point_pause --> playing: 1.5 s, serve
     point_pause --> ended: win condition met
     playing --> paused: player disconnects
@@ -657,7 +666,7 @@ Every handler checks `room.phase` first and ignores events that phase does not a
 | `ready` | C→S | none | `waiting_ready` only (tracked by userId) |
 | `countdown` | S→C | `seconds` | before play, after rejoin |
 | `input` | C→S | `seq`, `left`, `right`, `jump` | `countdown`, `playing`, `point_pause` |
-| `state` | S→C | see 3.7 | every tick unless paused |
+| `state` | S→C | see 3.7; optional `fault` (`touches` or `held`) during a `point_pause` caused by a rally fault | every tick unless paused |
 | `match:paused` / `match:resumed` | S→C | `who` (the side that dropped: `left` or `right`), `secondsLeft` (until the pause ends: the earlier of the pause-budget end and the forfeit deadline) / none | opponent dropped / back |
 | `match:away` / `match:back` | S→C | `who`, `secondsLeft` (until the forfeit deadline) / `who` | a player dropped with no pause budget left and the match plays on / they are back (P6, 3.10) |
 | `match:end` | S→C | `score`, `winner`, `forfeit`, `reason` (only when `forfeit` is true: `left` for a deliberate leave or Log out, `timeout` when the rejoin window ran out, `kicked` when the loser was removed for breaking the rules), `counted` (the result changed stats), `yourStats` (`{ wins, losses, matchesPlayed, pointsFor, pointsAgainst, rank }`, or `null` if the save failed or timed out) | match over, after the result is saved (3.11) |
@@ -700,6 +709,9 @@ Starting values in `server/core/config.js`, tuned during P1 playtesting.
 | `RATE_LIMIT_KICK_SECONDS` | 3 | dropped messages worth this many seconds of the limit, within this many seconds, remove the socket (P6) |
 | `MAX_STRIKES` | 10 | invalid messages before the socket is removed (P6) |
 | `JWT_TTL` | 24 h | |
+| `MAX_TOUCHES` | 6 | touches per side before the ball crosses the net; the 7th is a fault (P6, 3.7) |
+| `TOUCH_COOLDOWN_TICKS` | 5 | about 170 ms: ticks without contact before contact again is a new touch |
+| `MAX_SIDE_TIME_MS` | 12000 | the ball on one side longer than this is a fault (counted in ticks: 360) |
 | `MAX_COUNTED_PER_PAIR_PER_DAY` | 5 | anti-farming, per UTC day |
 | `LEADERBOARD_CACHE_MS` | 10000 | top list cache |
 | `LEADERBOARD_MAX_LIMIT` | 50 | |
@@ -880,6 +892,14 @@ P6 adds (also in `test/cheating.test.js`; `npm run test:cheating` runs it on its
 - An old or replayed `seq` is ignored, and a rejoined client counts from 0 again.
 - A player who reloads 4 times in a row mid-match pauses it only 3 times. Staying away 30 s after that is still a timeout forfeit, saved with `reason: "timeout"`.
 
+The rally limits are unit-tested in `rules.test.js` and `room.test.js`, not in the cheating suite, because they need exact ticks:
+- the 7th touch is a fault (`touches`)
+- a ball in contact for several ticks, or touching again within the cooldown, is one touch
+- crossing the net resets the count
+- a player who stands still under the serve loses the point after 7 bounces
+- more than 12 s on one side is a fault (`held`)
+- the counts are frozen while paused
+
 `test/integration/origin.test.js` connects like a real browser (default transports, polling first, no Origin header): two such players pair through `queue:join`. Foreign and `"null"` Origins are refused, and `ALLOWED_ORIGINS` entries are accepted. All of these run on `mongodb-memory-server`, never Atlas.
 
 ### 5.5 Manual checklist (each phase from P3 on)
@@ -965,6 +985,7 @@ Items noticed in earlier phases that belong to a later one.
 - ~~Note the per-username lockout tradeoff: anyone can lock a username for 15 minutes by sending wrong passwords.~~ Done in P6: recorded as a known limit in 3.8.
 - ~~Strict schemas, rate limits, strikes, `seq` check, code audit, `test/cheating.test.js`.~~ Done in P6 (3.8, 5.4). Removal for breaking the rules is an immediate forfeit (`reason: "kicked"`).
 - Pause budget (added in P6): at most 3 pauses and 60 s of pause per player per match. After that a disconnect does not pause, and the match plays on until they return or time out. Both players away always pauses, using neither budget (3.10 step 12).
+- Rally limits (added in P6): at most 6 touches per side before the ball crosses the net (a touch needs 5 ticks without contact first), and at most 12 s on one side. Either fault is a point for the opponent, shown as "Too many touches" / "Ball held too long" (3.7).
 - Still to do by hand: the full manual checklist (5.5) on two machines.
 
 ### P7

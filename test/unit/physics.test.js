@@ -230,3 +230,19 @@ describe('ball', () => {
     assert.equal(next.right.x, state.right.x);
   });
 });
+
+describe('ball contact (rally limits, workflow.md 3.7)', () => {
+  test('stepBall reports which blob the ball touched', () => {
+    const players = parked();
+    const onLeft = { x: players.left.x, y: players.left.y - GAME.PLAYER_RADIUS - GAME.BALL_RADIUS + 2, vx: 0, vy: 2 };
+    assert.deepEqual(stepBall(onLeft, players.left, players.right).contact, { left: true, right: false });
+    const onRight = { ...onLeft, x: players.right.x, y: players.right.y - GAME.PLAYER_RADIUS - GAME.BALL_RADIUS + 2 };
+    assert.deepEqual(stepBall(onRight, players.left, players.right).contact, { left: false, right: true });
+    assert.deepEqual(stepBall({ x: 400, y: 50, vx: 0, vy: 0 }, players.left, players.right).contact, { left: false, right: false });
+  });
+
+  test('step passes contact on, and a serve state starts with none', () => {
+    const s = step({ tick: 0, ball: serveBall('left'), left: createPlayer('left'), right: createPlayer('right') });
+    assert.deepEqual(s.contact, { left: false, right: false });
+  });
+});

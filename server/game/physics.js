@@ -106,12 +106,13 @@ function collideNet(b, C) {
   return { x: px + nx * r, y: cy + ny * r, vx, vy };
 }
 
+// Returns { ball, contact }: contact is true when the ball touched the player.
 function collidePlayer(b, p, C) {
   const minDist = C.PLAYER_RADIUS + C.BALL_RADIUS;
   const dx = b.x - p.x;
   const dy = b.y - p.y;
   const d = Math.hypot(dx, dy);
-  if (d >= minDist) return b;
+  if (d >= minDist) return { ball: b, contact: false };
 
   const nx = d > 0 ? dx / d : 0;
   const ny = d > 0 ? dy / d : -1;
@@ -125,11 +126,12 @@ function collidePlayer(b, p, C) {
     vx = b.vx - 2 * vn * nx + C.HIT_BOOST * p.vx;
     vy = b.vy - 2 * vn * ny + C.HIT_BOOST * p.vy;
   }
-  return { x: p.x + nx * minDist, y: p.y + ny * minDist, vx, vy };
+  return { ball: { x: p.x + nx * minDist, y: p.y + ny * minDist, vx, vy }, contact: true };
 }
 
-// One tick for the ball. Returns { ball, landed } where landed is the half
-// ('left' or 'right') whose sand the ball touched, or null.
+// One tick for the ball. Returns { ball, landed, contact } where landed is the
+// half ('left' or 'right') whose sand the ball touched, or null, and contact
+// says which blobs the ball touched this tick ({ left, right } booleans).
 export function stepBall(ball, left, right, C = GAME) {
   const r = C.BALL_RADIUS;
   let vy = ball.vy + C.GRAVITY;
@@ -141,17 +143,19 @@ export function stepBall(ball, left, right, C = GAME) {
   if (b.y - r < 0) b = { ...b, y: r, vy: Math.abs(b.vy) * C.BALL_BOUNCE };
 
   b = collideNet(b, C);
-  b = collidePlayer(b, left, C);
-  b = collidePlayer(b, right, C);
+  const hitLeft = collidePlayer(b, left, C);
+  const hitRight = collidePlayer(hitLeft.ball, right, C);
+  b = hitRight.ball;
+  const contact = { left: hitLeft.contact, right: hitRight.contact };
 
   [vx, vy] = capSpeed(b.vx, b.vy, C.BALL_MAX_SPEED);
   b = { ...b, vx, vy };
 
   if (b.y + r >= C.GROUND_Y) {
     const landed = b.x < C.FIELD_W / 2 ? 'left' : 'right';
-    return { ball: { x: b.x, y: C.GROUND_Y - r, vx: 0, vy: 0 }, landed };
+    return { ball: { x: b.x, y: C.GROUND_Y - r, vx: 0, vy: 0 }, landed, contact };
   }
-  return { ball: b, landed: null };
+  return { ball: b, landed: null, contact };
 }
 
 // Players only (used while the ball rests on the sand during point_pause).
@@ -165,9 +169,9 @@ export function stepPlayers(state, inputs = {}, C = GAME) {
 }
 
 // Full tick: state is { tick, ball, left, right }, inputs is
-// { left: keys, right: keys }. Returns a new state with `landed`.
+// { left: keys, right: keys }. Returns a new state with `landed` and `contact`.
 export function step(state, inputs = {}, C = GAME) {
   const moved = stepPlayers(state, inputs, C);
-  const { ball, landed } = stepBall(state.ball, moved.left, moved.right, C);
-  return { ...moved, ball, landed };
+  const { ball, landed, contact } = stepBall(state.ball, moved.left, moved.right, C);
+  return { ...moved, ball, landed, contact };
 }

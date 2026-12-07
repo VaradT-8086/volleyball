@@ -107,3 +107,9 @@ test('pause budget matches workflow.md section 3.14', () => {
   assert.equal(GAME.PAUSE_LIMIT, 3);
   assert.equal(GAME.PAUSE_BUDGET_MS, 60000);
 });
+
+test('rally limits match workflow.md section 3.14', () => {
+  assert.equal(GAME.MAX_TOUCHES, 6);
+  assert.equal(GAME.TOUCH_COOLDOWN_TICKS, 5);
+  assert.equal(GAME.MAX_SIDE_TIME_MS, 12000);
+});
