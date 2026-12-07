@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isEmptyPayload, isValidInput, isValidPing, isValidRoomJoin } from '../../server/gateway/schemas.js';
+import { EVENT_SCHEMAS, isEmptyPayload, isValidInput, isValidPacket, isValidPing, isValidRoomJoin } from '../../server/gateway/schemas.js';
 
 const ok = { seq: 0, left: false, right: true, jump: false };
 const ODD = [null, 5, 'input', [], Object.assign(Object.create({ evil: 1 }), ok)];
@@ -66,5 +66,47 @@ describe('isValidPing', () => {
     for (const v of [{}, { id: -1 }, { id: 1.5 }, { id: '1' }, { id: 1, t: 2 }, undefined, ...ODD]) {
       assert.equal(isValidPing(v), false, JSON.stringify(v));
     }
+  });
+});
+
+describe('isValidPacket', () => {
+  const noPayload = ['queue:join', 'queue:leave', 'room:create', 'ready', 'rematch', 'leave'];
+
+  test('knows exactly the client events of workflow.md 3.13', () => {
+    assert.deepEqual(Object.keys(EVENT_SCHEMAS).sort(), [...noPayload, 'room:join', 'input', 'ping_check'].sort());
+  });
+
+  test('accepts each event with its exact arguments', () => {
+    for (const event of noPayload) assert.equal(isValidPacket(event, []), true, event);
+    assert.equal(isValidPacket('input', [ok]), true);
+    assert.equal(isValidPacket('room:join', [{ roomCode: 'ABC234' }]), true);
+    assert.equal(isValidPacket('ping_check', [{ id: 3 }]), true);
+  });
+
+  test('rejects unknown events, including server events and prototype names', () => {
+    for (const event of ['match:end', 'stats:update', 'state', 'error', 'hello', 'toString', '__proto__', 'constructor', '', 5, null]) {
+      assert.equal(isValidPacket(event, []), false, String(event));
+    }
+  });
+
+  test('rejects extra arguments and ack callbacks', () => {
+    const ack = () => {};
+    for (const event of noPayload) {
+      assert.equal(isValidPacket(event, [undefined]), false, event);
+      assert.equal(isValidPacket(event, [null]), false, event);
+      assert.equal(isValidPacket(event, [ack]), false, event);
+      assert.equal(isValidPacket(event, [{}]), false, event);
+    }
+    assert.equal(isValidPacket('input', [ok, ack]), false);
+    assert.equal(isValidPacket('input', [ok, 1]), false);
+    assert.equal(isValidPacket('input', []), false);
+    assert.equal(isValidPacket('ping_check', [{ id: 1 }, ack]), false);
+    assert.equal(isValidPacket('room:join', [{ roomCode: 'ABC234' }, { roomCode: 'ABC234' }]), false);
+  });
+
+  test('rejects bad payloads and non-array arguments', () => {
+    assert.equal(isValidPacket('input', [{ ...ok, x: 1 }]), false);
+    assert.equal(isValidPacket('ping_check', [{ id: -1 }]), false);
+    assert.equal(isValidPacket('ready', undefined), false);
   });
 });

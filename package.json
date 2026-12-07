@@ -14,6 +14,7 @@
     "test": "node --test \"test/**/*.test.js\"",
     "test:unit": "node --test \"test/unit/**/*.test.js\"",
     "test:integration": "node --test \"test/integration/**/*.test.js\"",
+    "test:cheating": "node --test test/cheating.test.js",
     "lint": "eslint .",
     "reset-password": "node scripts/resetPassword.js",
     "cleanup-accounts": "node scripts/cleanupAccounts.js"

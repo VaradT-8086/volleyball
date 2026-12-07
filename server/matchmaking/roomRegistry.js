@@ -138,16 +138,16 @@ export function createRoomRegistry({
       if (entry.room.phase !== PHASES.ENDED) clearIdle(entry);
     },
 
-    // Deliberate leave (Leave match, Back to menu, Log out). During a match
-    // the leaver forfeits and is free at once; the other player gets
-    // match:end. Otherwise the room closes and the other player is told
-    // `opponent_left`.
-    leave(userId) {
+    // Deliberate leave (Leave match, Back to menu, Log out), or removal for
+    // breaking the rules (`reason: 'kicked'`). During a match the leaver
+    // forfeits and is free at once; the other player gets match:end.
+    // Otherwise the room closes and the other player is told `opponent_left`.
+    leave(userId, { reason = 'left' } = {}) {
       const entry = this.roomOf(userId);
       if (!entry) return false;
       if (detachForfeitLoser(entry, userId)) return true;
       if (!entry.room.inMatch) return close(entry.code, 'opponent_left', userId);
-      entry.room.forfeit(userId);
+      entry.room.forfeit(userId, reason);
       userRoom.delete(userId);
       closeIfNobodyHere(entry);
       return true;
@@ -166,19 +166,16 @@ export function createRoomRegistry({
       return true;
     },
 
-    // The user has a new socket. A paused seat resumes; a running match they
-    // never left (replaced socket) gets the same pause-and-countdown so the
-    // new client starts in sync. Outside a match there is nothing to do.
+    // The user has a new socket. An away seat is taken back (a pause ends, or
+    // they just play on); a running match they never left (replaced socket)
+    // gets a pause-and-countdown while their pause budget lasts, so the new
+    // client starts in sync (workflow.md 3.10). Outside a match: nothing.
     rejoin(userId) {
       const entry = this.roomOf(userId);
       if (!entry) return null;
       const { room } = entry;
-      if (room.phase === PHASES.PAUSED) {
-        if (room.isAway(userId)) room.rejoin(userId);
-      } else if (room.inMatch) {
-        room.disconnect(userId);
-        room.rejoin(userId);
-      }
+      if (room.isAway(userId)) room.rejoin(userId);
+      else if (room.inMatch) room.reconnect(userId);
       return entry;
     },
 

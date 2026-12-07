@@ -1,6 +1,6 @@
 # Volleyball Game: Modules, Phases and Workflow
 
-Status: draft v2, 2026-12-06
+Status: draft v2, 2026-12-07 (P6 done)
 Spec: [Volleyball Game: Scope, Specification and Requirements](https://claude.ai/artifact/5Bx1kN9a8pv9nuzqUdELvg)
 
 A real-time 2D beach volleyball game for two players in the browser. Players create an account, log in, wait in a matchmaking queue (or share a room code), and play live. The server runs the whole game and cannot be cheated from the client. Every finished match updates the players' stats, and a leaderboard ranks everyone.
@@ -122,6 +122,7 @@ Files:
 - `server/gateway/schemas.js`: exact shape for every client event (section 3.8)
 - `server/gateway/rateLimiter.js`: token bucket per socket and per event type
 - `server/gateway/strikes.js`: counts invalid messages; disconnects at 10
+- `server/gateway/origin.js`: Origin check on the Socket.IO handshake (`allowRequest`, P6)
 - `server/gateway/presence.js`: `userId -> socketId`; one live socket per user (a new connection closes the old one)
 
 ### M4. Matchmaking and rooms
@@ -270,7 +271,7 @@ Goal: the game is correct and fun before networking gets complicated. The first 
 
 - [ ] `physics.js`: players move left and right, gravity, jump only from the sand, cannot cross the net or walls
 - [ ] `physics.js`: ball gravity, speed cap, collisions with players, net, walls and ceiling
-- [ ] `rules.js`: point when the ball touches sand, serve above the player who lost the point, win at 11 by 2 or at 15
+- [ ] `rules.js`: point when the ball touches sand, serve above the player who lost the point, win at 11 by 2 or at 15 (P6 adds the rally limits: at most 6 touches per side before the ball crosses the net, and at most 12 s on one side; 3.7)
 - [ ] `loop.js`: drift-corrected 30 ticks per second
 - [ ] `Room.js`: phases `waiting_ready`, `countdown`, `playing`, `point_pause`, `ended`
 - [ ] Input-only protocol: `input { seq, left, right, jump }` with a basic shape check
@@ -465,6 +466,12 @@ Fixed step `TICK_MS = 1000 / 30` with drift correction. Each tick:
 3. **Ball:** gravity, integrate, cap speed.
 4. **Collisions:** ball vs players (push out along the contact normal, reflect, add some player velocity), ball vs net, ball vs walls and ceiling.
 5. **Scoring:** ball touches sand → the other side scores → `point_pause` for 1.5 s → serve above the side that lost the point.
+   **Rally limits (P6),** so nobody can stall by keeping the ball on their own side. If the ball did not touch the sand this tick:
+   - **Touch limit:** each side may touch the ball at most `MAX_TOUCHES` (6) times before it crosses the net. A touch counts only when contact starts after at least `TOUCH_COOLDOWN_TICKS` (5) ticks without contact with that blob, so one bounce, or a ball resting on a blob, is one touch. The serve hitting the server is touch 1. The 7th touch gives the point to the opponent, with fault `touches`.
+   - **Backstop:** if the ball stays on one side (by its centre) for more than `MAX_SIDE_TIME_MS` (12 s, 360 ticks) without crossing the net, the opponent gets the point, with fault `held`.
+   - **Resets:** both counts reset when the ball crosses the net, and the whole rally resets on every serve. They are counted in `playing` ticks only, so they are frozen during `paused`, the countdown and `point_pause`.
+   - **The point:** a fault leads to `point_pause` (or `ended`) like any point, and the next serve goes to the side that lost it. During that `point_pause`, `state` carries `fault: "touches"` or `"held"`, and the client shows "Too many touches" or "Ball held too long".
+   - There is no "two touches in a row" rule: it does not fit 1 vs 1.
 6. **Match end:** 11 with a 2-point lead, or 15 → `ended` (3.11).
 7. **Broadcast** `state`:
 
@@ -480,21 +487,36 @@ Fixed step `TICK_MS = 1000 / 30` with drift correction. Each tick:
 }
 ```
 
-`physics.step()` is pure, so it can be unit tested and replayed exactly.
+`fault` (`"touches"` or `"held"`) is added to `state` only during a `point_pause` that a rally fault caused (step 5).
+
+`physics.step()` is pure, so it can be unit tested and replayed exactly. So is `rules.trackRally()`, which applies the rally limits.
 
 ### 3.8 Input validation and anti-cheat pipeline
 
 The client sends key states only: `{ "seq": 92, "left": false, "right": true, "jump": false }`, on every key change and as a 100 ms heartbeat.
 
-Every message passes these checks in the gateway before it reaches the room:
+Before any message: the Socket.IO handshake needs a valid login cookie (3.3) and passes the Origin check (`allowRequest`, `gateway/origin.js`):
+- With no `Origin` header the request is allowed. Browsers send no Origin on same-origin GET requests, and Socket.IO's first request is a long-polling GET. A non-browser client still needs a valid login cookie.
+- An `Origin` must match the request's `Host`, or be listed in `ALLOWED_ORIGINS` (5.1, for LAN testing).
+- A foreign Origin, the literal `"null"` and a malformed Origin are refused.
+
+Every incoming packet, unknown events included, then passes these checks in the gateway (`socket.use` in `gateway/socket.js`) before it reaches matchmaking or a room:
 
 | # | Check | On failure |
 | --- | --- | --- |
-| 1 | Socket authenticated; user in a room whose phase accepts this event | Drop |
-| 2 | Rate limit (`input`: 60 per second; other events: 10 per second) | Drop; 3 s over the limit disconnects |
-| 3 | Exact shape: known event, exact fields, correct types | Drop and add a strike; 10 strikes disconnect |
-| 4 | `input.seq` greater than the last accepted one | Drop |
+| 1 | Socket authenticated and still the user's live socket; user in a room whose phase accepts this event | Drop |
+| 2 | Rate limit per socket, a token bucket with one second of burst: `input` 60 per second, every other event (unknown ones included) 10 per second | Drop silently, no strike. When the messages dropped in the last 3 s reach 3 s' worth of the limit (180 inputs or 30 events): `error { code: "rate_limited" }` and the socket is removed |
+| 3 | Exact shape: known event, exact fields, correct types, no extra arguments (an ack callback counts as one) | Drop, `error { code: "invalid_message" }` and a strike; the 10th strike removes the socket |
+| 4 | `input.seq` greater than the last accepted one | Drop silently. The count starts again at 0 when the player rejoins and when a new match (or rematch) starts; the client restarts at 0 |
 | 5 | Side, room and user come from the server's records, never from the message | n/a |
+
+Removing a socket for breaking the rules (rate limit or 10 strikes) is an immediate forfeit, never a pause:
+- The user leaves the queue.
+- A match in progress (`countdown`, `playing`, `point_pause`, `paused`) ends at once with `forfeit: true, reason: "kicked"`. The other player wins and sees "Your opponent was removed for breaking the rules." The result is saved like any forfeit (3.11).
+- Outside a match the room closes and the other player gets `room:closed { reason: "opponent_left" }`.
+- The removed client goes to the menu with "You were removed for breaking the rules." Nothing stops them from connecting again; every new socket starts with a fresh bucket and no strikes.
+
+The room join limit stays separate: 5 `room:join` attempts per minute per user (`rate_limited`, the socket stays).
 
 Server-wide defences:
 
@@ -502,17 +524,42 @@ Server-wide defences:
 | --- | --- |
 | Sending positions, ball or score | No such message exists; the server computes everything |
 | Moving too fast or jumping in mid-air | Speed cap and on-the-sand check inside physics |
+| Stalling by keeping the ball on your side | At most 6 touches per side before the ball crosses the net, and at most 12 s on one side; either fault gives the point to the opponent (3.7) |
 | Controlling the other player | Side is bound to the user on the server |
 | Claiming a win or editing stats | Only `stats.service` writes results, called by the room at `ended`; no client event or REST endpoint writes stats |
-| Flooding or huge messages | Rate limits, strike counter, `maxHttpBufferSize` of 1 KB |
+| Flooding or huge messages | Rate limits, strike counter, `maxHttpBufferSize` of 1 KB; a flood or 10 strikes removes the socket and forfeits its match |
+| Made-up events (`match:end`, `stats:update`, `state`) | Unknown events are `invalid_message` and a strike; nothing handles them |
 | Replaying old inputs | Increasing `seq` |
+| A socket opened by another site's page | Origin check on the handshake, `SameSite=Strict` cookie |
 | Guessing room codes | About 887 million codes and 5 tries per minute |
 | Playing both sides | One socket per user; a user is never paired with themselves |
 | Stealing a login | `httpOnly` cookie (no JavaScript access), `SameSite=Strict`, 24 h JWT, HTTPS in production |
 | Brute-forcing passwords | bcrypt plus login rate limits |
 | Faking time | The server uses only its own clock |
 
-Known limits: a bot pressing keys looks like a person, and one person could farm wins with two accounts. Against farming (P5): only the first 5 matches per UTC day between the same two accounts update stats; later ones are still saved, with `counted: false` (3.11).
+Known limits:
+- A bot pressing keys looks like a person.
+- One person could farm wins with two accounts. Against farming (P5): only the first 5 matches per UTC day between the same two accounts update stats; later ones are still saved, with `counted: false` (3.11).
+- Per-username login lockout: after 5 failed logins in 15 minutes, a username is locked for the rest of that window, even for the right password. Anyone who knows a username can lock it out this way. This is the tradeoff for slowing down password guessing from many IPs. The lock lasts at most 15 minutes and does not affect sessions already logged in.
+- Rate limits, strikes and the login limits live in memory in one process, and restart from zero when the server restarts.
+
+#### Handler audit (P6)
+
+No handler reads a side, position, score, winner, time or stats from a client message. Checked against `server/gateway/socket.js`, `server/auth/auth.routes.js` and `server/leaderboard/leaderboard.routes.js`:
+
+| Handler | Reads from the client | Where everything else comes from |
+| --- | --- | --- |
+| `queue:join` / `queue:leave` | nothing | user from the socket's login (`socket.data.user`); the pair, room, `matchId` and random sides from the server |
+| `room:create` | nothing | user from the login; the code from the server |
+| `room:join` | `roomCode` (format checked, rate limited) | user from the login; sides random on the server |
+| `ready` / `rematch` / `leave` | nothing | user from the login; side from `room.sideOf(userId)`; phase from the room |
+| `input` | `seq`, `left`, `right`, `jump` (booleans copied, nothing else) | side from `room.sideOf(userId)`; positions, ball and score from `physics.step` and `rules` |
+| `ping_check` | `id` (echoed back only) | n/a |
+| Match end | n/a: no client event or REST endpoint | winner and score from the room; `startedAt` and `endedAt` from the server clock; stats written only by `stats.service.recordMatch`, called from the room's `ended` phase |
+| `POST /api/auth/register`, `/login` | `username`, `password` (exact fields) | stats start at zero; nothing else is accepted |
+| `POST /api/auth/change-password`, `DELETE /api/auth/account` | passwords | user from the cookie |
+| `POST /api/auth/logout`, `GET /api/auth/me` | nothing | user from the cookie |
+| `GET /api/leaderboard`, `/api/users/:username`, `/api/users/:username/matches`, `/api/matches/recent` | `page`, `limit`, `username` (validated) | read-only queries |
 
 ### 3.9 Client rendering (F8, F13)
 
@@ -540,16 +587,24 @@ sequenceDiagram
     S->>S: phase = playing
 ```
 
-1. On a disconnect mid-match: pause the loop, freeze the score, start a 30-second deadline.
-2. The other player sees "Waiting for opponent (N s)".
+1. On a disconnect mid-match: start a 30-second deadline. If the player has pause budget left (step 12), pause the loop and freeze the score; otherwise the match plays on without them (step 12).
+2. The other player sees "Waiting for opponent (N s)", where N is the time until the pause ends: the earlier of the budget end and the deadline.
 3. Only the same account can rejoin. Logging in on another device also works, because the room is tied to the user, not the socket.
-4. On rejoin: send the state, run a 3-second countdown for both, then resume.
+4. On rejoin: send the state. If the match was paused for them, run a 3-second countdown for both, then resume. If it was playing on without them, they just play on (no countdown).
 5. If the deadline passes: `ended` with `forfeit: true`, and the player who left gets the loss.
-6. If both players are gone: the room is deleted at the deadline. If points were played, the player who left first gets the loss.
+6. If both players are gone, the match is paused whatever their budgets: nobody can score while nobody is present. This uses neither player's budget. The first deadline to pass ends the match (`timeout`, the player who left first loses), and the room is deleted because nobody is there. When one player comes back, the normal rules apply to the one still away: a pause if they have budget left, otherwise the match plays on.
 7. A deliberate leave (Esc → Leave match, Back to menu, Log out) during `countdown`, `playing`, `point_pause` or `paused` is a forfeit at once: `ended` with `forfeit: true`, the leaver loses and is free to queue again, and the other player sees the result ("Your opponent left the match."). There is no rematch after a forfeit. After a forfeit the loser leaving or disconnecting only detaches them: the winner stays on the result screen until they leave or the room's 2-minute idle timeout.
 8. Only those four phases pause. A disconnect in `waiting_opponent` deletes the creator's room; in `waiting_ready` or `ended` the room is closed and the other player gets `room:closed { reason: "opponent_left" }`. A player who lost by timeout can still reconnect into the `ended` room during its 2-minute idle window and see the result.
-9. If the same user connects again while their match is running (a second tab or device), the new socket takes the seat: the room pauses and resumes at once (`match:paused`, then `match:resumed`), and both players get a 3-second countdown.
+9. If the same user connects again while their match is running (a second tab or device), the new socket takes the seat. While their pause budget lasts, the room pauses and resumes at once (`match:paused`, then `match:resumed`), and both players get a 3-second countdown; this counts as one of their pauses. Without budget, only their `seq` count starts again: no pause and no countdown.
 10. The client reconnects on its own for about 30 seconds after a lost connection; reloading the page also rejoins.
+11. Removal for breaking the rules (3.8: rate limit or 10 strikes) is never a pause. In those four phases it is a forfeit at once, like a deliberate leave but with `reason: "kicked"`, and the removed player is out of the room. Outside a match it closes the room (`opponent_left`).
+12. Pause budget (P6), so nobody can stall a match by reloading or disconnecting over and over:
+    - Each player gets at most `PAUSE_LIMIT` (3) pauses and `PAUSE_BUDGET_MS` (60 s) of pause time in total per match. Only that player's own disconnects count, and only while the other player is present.
+    - A pause lasts at most 30 s and at most what is left of the budget. If the budget runs out during a pause, the match resumes with the normal countdown while the player is still away. Their 30 s deadline, counted from the disconnect, still applies.
+    - Once the budget is used up, a disconnect does not pause. The match keeps running, their blob gets no input (it stands still), and the opponent can score. The opponent gets `match:away` and sees "Opponent disconnected (no pauses left)".
+    - If they are not back within 30 s, they forfeit with `reason: "timeout"` as usual. If they come back, the opponent gets `match:back`, and the returning player just plays on and sees nothing special.
+    - The budget resets for a new match and for a rematch.
+    - A pause never changes the game: the loop is stopped, and physics only steps in `playing` and `point_pause`. Ball position and velocity, players and score are frozen through the pause and the resume countdown. A pause during `point_pause` keeps the owed serve (same side). A reload can never replay, cancel or award a point.
 ### 3.11 Match end, stats and rematch (F11, F12)
 
 1. The server sets `ended`, stops the loop, and records `endedAt`.
@@ -570,13 +625,14 @@ stateDiagram-v2
     waiting_opponent --> waiting_ready: second player joins
     waiting_ready --> countdown: both ready
     countdown --> playing: 3 s
-    playing --> point_pause: ball hits sand
+    playing --> point_pause: ball hits sand, or a rally fault (touches / held)
     point_pause --> playing: 1.5 s, serve
     point_pause --> ended: win condition met
     playing --> paused: player disconnects
     point_pause --> paused: player disconnects
     countdown --> paused: player disconnects
     paused --> countdown: player rejoins
+    paused --> countdown: pause budget used up (player still away)
     paused --> ended: 30 s passed (forfeit)
     ended --> countdown: both rematch
     ended --> [*]: leave or 2 min idle
@@ -586,9 +642,15 @@ stateDiagram-v2
     playing --> ended: deliberate leave (forfeit)
     point_pause --> ended: deliberate leave (forfeit)
     paused --> ended: deliberate leave (forfeit)
+    countdown --> ended: removed for breaking the rules (forfeit, kicked)
+    playing --> ended: removed for breaking the rules (forfeit, kicked)
+    point_pause --> ended: removed for breaking the rules (forfeit, kicked)
+    paused --> ended: removed for breaking the rules (forfeit, kicked)
 ```
 
-A player leaving or disconnecting in `waiting_ready` or `ended` closes the room, and the other player gets `room:closed { reason: "opponent_left" }`. During a match a disconnect pauses (3.10) and a deliberate leave forfeits.
+A disconnect with no pause budget left (3.10 step 12) is not a transition: the match stays in `countdown`, `playing` or `point_pause` while that player is away. When both players are away the room is always `paused`.
+
+A player leaving, disconnecting or being removed in `waiting_ready` or `ended` closes the room, and the other player gets `room:closed { reason: "opponent_left" }`. During a match a disconnect pauses (3.10); a deliberate leave or a removal for breaking the rules (3.8) forfeits.
 
 Every handler checks `room.phase` first and ignores events that phase does not allow.
 
@@ -604,9 +666,10 @@ Every handler checks `room.phase` first and ignores events that phase does not a
 | `ready` | C→S | none | `waiting_ready` only (tracked by userId) |
 | `countdown` | S→C | `seconds` | before play, after rejoin |
 | `input` | C→S | `seq`, `left`, `right`, `jump` | `countdown`, `playing`, `point_pause` |
-| `state` | S→C | see 3.7 | every tick unless paused |
-| `match:paused` / `match:resumed` | S→C | `who` (the side that dropped: `left` or `right`), `secondsLeft` / none | opponent dropped / back |
-| `match:end` | S→C | `score`, `winner`, `forfeit`, `reason` (only when `forfeit` is true: `left` for a deliberate leave or Log out, `timeout` when the rejoin window ran out), `counted` (the result changed stats), `yourStats` (`{ wins, losses, matchesPlayed, pointsFor, pointsAgainst, rank }`, or `null` if the save failed or timed out) | match over, after the result is saved (3.11) |
+| `state` | S→C | see 3.7; optional `fault` (`touches` or `held`) during a `point_pause` caused by a rally fault | every tick unless paused |
+| `match:paused` / `match:resumed` | S→C | `who` (the side that dropped: `left` or `right`), `secondsLeft` (until the pause ends: the earlier of the pause-budget end and the forfeit deadline) / none | opponent dropped / back |
+| `match:away` / `match:back` | S→C | `who`, `secondsLeft` (until the forfeit deadline) / `who` | a player dropped with no pause budget left and the match plays on / they are back (P6, 3.10) |
+| `match:end` | S→C | `score`, `winner`, `forfeit`, `reason` (only when `forfeit` is true: `left` for a deliberate leave or Log out, `timeout` when the rejoin window ran out, `kicked` when the loser was removed for breaking the rules), `counted` (the result changed stats), `yourStats` (`{ wins, losses, matchesPlayed, pointsFor, pointsAgainst, rank }`, or `null` if the save failed or timed out) | match over, after the result is saved (3.11) |
 | `room:closed` | S→C | `reason`: `opponent_left` or `idle` | the other player left, or the room was idle |
 | `rematch` | C→S | none | `ended` |
 | `leave` | C→S | none | any room phase |
@@ -614,6 +677,10 @@ Every handler checks `room.phase` first and ignores events that phase does not a
 | `error` | S→C | `code` | any time |
 
 Error codes: `unauthorized`, `logged_in_elsewhere`, `already_busy`, `bad_code`, `room_full`, `rate_limited`, `invalid_message`. A socket of a session that must change its password is refused at connect with `password_change_required` (P5.5).
+
+- `invalid_message` (P6): the message failed its shape check (3.8 check 3). This covers an event not in this table (server events such as `match:end` or `state` included), an extra or missing field, a wrong type, and any extra argument, ack callback included. Each one is a strike. The 10th strike is answered with `invalid_message` and the socket is closed.
+- `rate_limited`: room join limit hit (the socket stays), or a message flood (3.8 check 2; the socket is closed right after).
+- A handshake from a foreign Origin is refused before any event (3.8).
 
 ### 3.14 Tunable constants
 
@@ -633,11 +700,18 @@ Starting values in `server/core/config.js`, tuned during P1 playtesting.
 | `HIT_BOOST` | 0.5 | share of the player's velocity added to the ball on contact |
 | `POINTS_TO_WIN` / `WIN_BY` / `POINT_CAP` | 11 / 2 / 15 | |
 | `POINT_PAUSE_MS` / `REJOIN_WINDOW_MS` | 1500 / 30000 | |
+| `PAUSE_LIMIT` / `PAUSE_BUDGET_MS` | 3 / 60000 | pauses and total pause time per player per match (P6, 3.10) |
 | `COUNTDOWN_MS` | 3000 | |
 | `INTERP_DELAY_MS` | 100 | client |
 | `INPUT_HEARTBEAT_MS` | 100 | client resends its key state this often |
 | `INPUT_RATE_LIMIT` / `JOIN_RATE_LIMIT` | 60 per s / 5 per min | |
+| `EVENT_RATE_LIMIT` | 10 per s | every other client event, unknown ones included (P6) |
+| `RATE_LIMIT_KICK_SECONDS` | 3 | dropped messages worth this many seconds of the limit, within this many seconds, remove the socket (P6) |
+| `MAX_STRIKES` | 10 | invalid messages before the socket is removed (P6) |
 | `JWT_TTL` | 24 h | |
+| `MAX_TOUCHES` | 6 | touches per side before the ball crosses the net; the 7th is a fault (P6, 3.7) |
+| `TOUCH_COOLDOWN_TICKS` | 5 | about 170 ms: ticks without contact before contact again is a new touch |
+| `MAX_SIDE_TIME_MS` | 12000 | the ball on one side longer than this is a fault (counted in ticks: 360) |
 | `MAX_COUNTED_PER_PAIR_PER_DAY` | 5 | anti-farming, per UTC day |
 | `LEADERBOARD_CACHE_MS` | 10000 | top list cache |
 | `LEADERBOARD_MAX_LIMIT` | 50 | |
@@ -675,7 +749,7 @@ Indexes: `{ usernameLower: 1 }` unique; `{ "stats.wins": -1, "stats.matchesPlaye
 | `players` | array of `{ userId, username, side, score }` | always 2 |
 | `winnerId` | ObjectId | |
 | `forfeit` | boolean | |
-| `reason` | `"left"` or `"timeout"` | only when `forfeit` is true |
+| `reason` | `"left"`, `"timeout"` or `"kicked"` | only when `forfeit` is true; `kicked`: removed for breaking the rules (P6) |
 | `counted` | boolean | false once the pair has 5 counted matches that UTC day (anti-farming) |
 | `pairKey` | string | the two userIds sorted and joined with `:` |
 | `startedAt` / `endedAt` | Date | |
@@ -728,10 +802,11 @@ npm run dev        # http://localhost:3000
 | `JWT_SECRET` | 64 random hex characters | signs login tokens; never commit it |
 | `NODE_ENV` | `development` | `production` turns on `Secure` cookies and hides debug logs |
 | `SIM_LAG_MS` | `0` | lag testing only: delays every socket message by this many ms in total (half each way); ignored in production |
+| `ALLOWED_ORIGINS` | empty | optional, comma-separated page origins allowed to open a socket besides the server's own host, e.g. `http://192.168.1.20:3000` (LAN testing); each must be an `http(s)` origin with no path (P6) |
 
 Generate a secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
-npm scripts: `dev` (auto-reload), `start`, `test`, `test:unit`, `test:integration`, `lint`, and the admin scripts `reset-password <username>` and `cleanup-accounts` (dry run; `npm run cleanup-accounts -- --apply`, `-- --days N`). The admin scripts read `.env` and connect to its `MONGODB_URI`.
+npm scripts: `dev` (auto-reload), `start`, `test`, `test:unit`, `test:integration`, `test:cheating`, `lint`, and the admin scripts `reset-password <username>` and `cleanup-accounts` (dry run; `npm run cleanup-accounts -- --apply`, `-- --days N`). The admin scripts read `.env` and connect to its `MONGODB_URI`.
 
 ### 5.2 Repository layout
 
@@ -741,7 +816,7 @@ volleyball/
 │   ├── index.js
 │   ├── core/          # M1: config, db, logger, errors, security
 │   ├── auth/          # M2: user model, routes, service, password, token, requireAuth, validators, rateLimit
-│   ├── gateway/       # M3: socket setup, authMiddleware, schemas, rateLimiter, strikes, presence
+│   ├── gateway/       # M3: socket setup, authMiddleware, schemas, rateLimiter, strikes, presence, origin
 │   ├── matchmaking/   # M4: queue, roomCodes, roomRegistry
 │   ├── game/          # M5 and M6 server side: physics, rules, Room, loop
 │   ├── stats/         # M7: match model, stats service
@@ -758,8 +833,9 @@ volleyball/
 │       └── shared/    # constants
 ├── scripts/           # M2 admin scripts: resetPassword, cleanupAccounts
 ├── test/
-│   ├── unit/          # physics, rules, validators, roomCodes, rateLimiter, queue
-│   ├── integration/   # auth, matchmaking, rejoin, stats, leaderboard
+│   ├── helpers/       # in-memory replica set
+│   ├── unit/          # physics, rules, validators, roomCodes, rateLimiter, strikes, origin, queue
+│   ├── integration/   # auth, matchmaking, rejoin, stats, leaderboard, origin
 │   └── cheating.test.js
 ├── .env.example
 ├── eslint.config.js   # ESLint flat config (ESLint 9+ no longer reads .eslintrc.json)
@@ -804,6 +880,27 @@ Definition of done for any task:
 - a user is never paired with themselves
 - no REST endpoint can change stats
 - 20 wrong passwords for one username are rate limited
+
+P6 adds (also in `test/cheating.test.js`; `npm run test:cheating` runs it on its own):
+
+- 10 invalid messages remove the socket. Unknown events, extra arguments and ack callbacks are strikes.
+- Messages over the rate limit are dropped silently, with no strike.
+- Removal mid-match is a forfeit with `reason: "kicked"`, and it is saved. Removal before the match closes the room (`opponent_left`); removal while queued leaves the queue.
+- Change password and delete account allow 5 attempts per 15 minutes per user.
+- A token with an old `tokenVersion` is rejected.
+- A session that must change its password has its socket refused.
+- An old or replayed `seq` is ignored, and a rejoined client counts from 0 again.
+- A player who reloads 4 times in a row mid-match pauses it only 3 times. Staying away 30 s after that is still a timeout forfeit, saved with `reason: "timeout"`.
+
+The rally limits are unit-tested in `rules.test.js` and `room.test.js`, not in the cheating suite, because they need exact ticks:
+- the 7th touch is a fault (`touches`)
+- a ball in contact for several ticks, or touching again within the cooldown, is one touch
+- crossing the net resets the count
+- a player who stands still under the serve loses the point after 7 bounces
+- more than 12 s on one side is a fault (`held`)
+- the counts are frozen while paused
+
+`test/integration/origin.test.js` connects like a real browser (default transports, polling first, no Origin header): two such players pair through `queue:join`. Foreign and `"null"` Origins are refused, and `ALLOWED_ORIGINS` entries are accepted. All of these run on `mongodb-memory-server`, never Atlas.
 
 ### 5.5 Manual checklist (each phase from P3 on)
 
@@ -880,9 +977,16 @@ Items noticed in earlier phases that belong to a later one.
 
 ### P6
 
-- Optional `Origin` check on the Socket.IO handshake.
-- The `seq` check must reset when a player rejoins: the new client counts from 0, and the server already resets that side's `ack` to 0 on rejoin.
-- Note the per-username lockout tradeoff: anyone can lock a username for 15 minutes by sending wrong passwords.
+- ~~Optional `Origin` check on the Socket.IO handshake.~~ Done in P6 (3.8):
+  - a missing Origin is allowed
+  - an Origin must match the Host or be listed in `ALLOWED_ORIGINS`
+  - foreign and `"null"` Origins are refused
+- ~~The `seq` check must reset when a player rejoins: the new client counts from 0, and the server already resets that side's `ack` to 0 on rejoin.~~ Done in P6: it resets on rejoin (including a replaced socket) and when a new match or rematch starts.
+- ~~Note the per-username lockout tradeoff: anyone can lock a username for 15 minutes by sending wrong passwords.~~ Done in P6: recorded as a known limit in 3.8.
+- ~~Strict schemas, rate limits, strikes, `seq` check, code audit, `test/cheating.test.js`.~~ Done in P6 (3.8, 5.4). Removal for breaking the rules is an immediate forfeit (`reason: "kicked"`).
+- Pause budget (added in P6): at most 3 pauses and 60 s of pause per player per match. After that a disconnect does not pause, and the match plays on until they return or time out. Both players away always pauses, using neither budget (3.10 step 12).
+- Rally limits (added in P6): at most 6 touches per side before the ball crosses the net (a touch needs 5 ticks without contact first), and at most 12 s on one side. Either fault is a point for the opponent, shown as "Too many touches" / "Ball held too long" (3.7).
+- Still to do by hand: the full manual checklist (5.5) on two machines.
 
 ### P7
 

@@ -53,6 +53,13 @@ const screens = {
 const WAITS_FOR_RECONNECT = new Set(['game', 'result']);
 const ONLINE_SCREENS = new Set(['queue', 'room', ...WAITS_FOR_RECONNECT]);
 
+// The server removes a socket that breaks the rules (workflow.md 3.8): it
+// sends `rate_limited` or `invalid_message`, then closes the socket at once.
+const REMOVAL_CODES = new Set(['rate_limited', 'invalid_message']);
+const REMOVAL_WINDOW_MS = 1000;
+let lastError = { code: null, at: 0 };
+const wasRemoved = () => REMOVAL_CODES.has(lastError.code) && performance.now() - lastError.at < REMOVAL_WINDOW_MS;
+
 setGlobalHandlers(
   {
     connect_error: (err) => {
@@ -68,6 +75,7 @@ setGlobalHandlers(
       go('login', { message: 'Please log in again.' });
     },
     error: ({ code } = {}) => {
+      lastError = { code, at: performance.now() };
       if (code === 'unauthorized') {
         closeSocket();
         go('login', { message: 'You were logged out.' });
@@ -78,7 +86,10 @@ setGlobalHandlers(
       }
     },
     disconnect: (reason) => {
-      if (reason === 'io server disconnect') {
+      if (reason === 'io server disconnect' && wasRemoved()) {
+        closeSocket();
+        go('menu', { notice: 'removed', connect: false });
+      } else if (reason === 'io server disconnect') {
         // The server closed us and Socket.IO will not retry.
         closeSocket();
         if (ONLINE_SCREENS.has(currentName)) go('menu', { notice: 'disconnected', connect: false });

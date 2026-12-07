@@ -19,7 +19,11 @@ export function resultStatsText({ score, counted, yourStats }) {
   return `${why} ${line}`;
 }
 
-const REASONS = { left: 'forfeit: left the match', timeout: 'forfeit: did not come back' };
+const REASONS = {
+  left: 'forfeit: left the match',
+  timeout: 'forfeit: did not come back',
+  kicked: 'forfeit: removed for breaking the rules',
+};
 
 // One line of a player's match history, seen from `username`'s side.
 export function matchLine(match, username) {

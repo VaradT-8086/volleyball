@@ -392,6 +392,38 @@ describe('Room (P4: pause, rejoin, forfeit)', () => {
     assert.equal(p.room.phase, PHASES.PLAYING);
   });
 
+  test('seq must increase: replays and old seqs are dropped (workflow.md 3.8)', () => {
+    const p = live();
+    assert.equal(p.room.setInput('a', keys({ right: true, seq: 5 })), true);
+    assert.equal(p.room.setInput('a', keys({ left: true, seq: 5 })), false, 'replay');
+    assert.equal(p.room.setInput('a', keys({ left: true, seq: 3 })), false, 'old');
+    assert.equal(p.room.setInput('a', keys({ left: true, seq: 0 })), false);
+    assert.deepEqual(p.room.inputs.left, { left: false, right: true, jump: false });
+    assert.equal(p.room.ack.left, 5);
+    assert.equal(p.room.setInput('a', keys({ jump: true, seq: 6 })), true);
+    assert.equal(p.room.ack.left, 6);
+    assert.equal(p.room.setInput('b', keys({ left: true, seq: 1 })), true, 'each side has its own count');
+  });
+
+  test('the seq count starts again on rejoin and on a rematch', () => {
+    const p = live();
+    p.room.setInput('a', keys({ seq: 40 }));
+    p.room.disconnect('a');
+    p.room.rejoin('a');
+    assert.equal(p.room.setInput('a', keys({ right: true, seq: 1 })), true, 'the rejoined client counts from 0');
+
+    const r = live();
+    r.room.setInput('a', keys({ seq: 70 }));
+    r.room.score = { left: 10, right: 0 };
+    dropBallOn(r.room, 'right');
+    r.loop().tick();
+    assert.equal(r.room.phase, PHASES.ENDED);
+    r.room.rematch('a');
+    r.room.rematch('b');
+    assert.equal(r.room.phase, PHASES.COUNTDOWN);
+    assert.equal(r.room.setInput('a', keys({ right: true, seq: 1 })), true, 'a new match counts from 0');
+  });
+
   test('a pause during point_pause still gives the owed serve on resume', () => {
     const p = live();
     dropBallOn(p.room, 'left');
@@ -499,6 +531,10 @@ describe('Room (P4: pause, rejoin, forfeit)', () => {
     q.timers.fireAll();
     assert.equal(q.room.lastResult.reason, 'timeout');
     assert.equal(q.room.lastResult.reason, 'timeout', 'kept for rejoin');
+    const k = live();
+    assert.equal(k.room.forfeit('a', 'kicked'), true);
+    assert.deepEqual(k.room.lastResult, { score: { left: 0, right: 0 }, winner: 'right', forfeit: true, reason: 'kicked' });
+    assert.equal(k.room.summary().reason, 'kicked');
     const r = live();
     r.room.score = { left: 10, right: 0 };
     dropBallOn(r.room, 'right');
@@ -512,5 +548,363 @@ describe('Room (P4: pause, rejoin, forfeit)', () => {
     p.room.rematch('a');
     p.room.rematch('b');
     assert.equal(p.room.phase, PHASES.ENDED);
+  });
+});
+
+// A clock whose timers fire in due order as time advances, so pause lengths
+// and the 60 s budget can be measured (workflow.md 3.10).
+function clockTimers(start = 1_000_000) {
+  let t = start;
+  let id = 0;
+  const pending = new Map();
+  return {
+    now: () => t,
+    setTimeout(fn, ms) {
+      id += 1;
+      pending.set(id, { fn, at: t + ms });
+      return id;
+    },
+    clearTimeout(handle) {
+      pending.delete(handle);
+    },
+    advance(ms) {
+      const target = t + ms;
+      for (;;) {
+        let due = null;
+        for (const entry of pending) if (entry[1].at <= target && (!due || entry[1].at < due[1].at)) due = entry;
+        if (!due) break;
+        pending.delete(due[0]);
+        t = due[1].at;
+        due[1].fn();
+      }
+      t = target;
+    },
+  };
+}
+
+describe('Room (P6: pause budget per player per match)', () => {
+  const W = GAME.REJOIN_WINDOW_MS;
+  const CD = GAME.COUNTDOWN_MS;
+  const NO_KEYS = { left: false, right: false, jump: false };
+
+  // 'a' is left and 'b' right (random 0.1); countdown done, playing.
+  function live() {
+    const clock = clockTimers();
+    const ctx = setup({ now: clock.now, timers: clock });
+    ctx.room.seatPlayers('a', 'b');
+    ctx.room.ready('a');
+    ctx.room.ready('b');
+    clock.advance(CD);
+    assert.equal(ctx.room.phase, PHASES.PLAYING);
+    const count = (event) => ctx.sent.filter((m) => m.event === event).length;
+    // A pause of `ms` by `id`: drop, wait, come back, countdown done.
+    const pauseFor = (id, ms) => {
+      assert.equal(ctx.room.disconnect(id), true);
+      assert.equal(ctx.room.phase, PHASES.PAUSED);
+      clock.advance(ms);
+      ctx.room.rejoin(id);
+      clock.advance(CD);
+      assert.equal(ctx.room.phase, PHASES.PLAYING);
+    };
+    return { ...ctx, clock, count, pauseFor };
+  }
+
+  test('3 pauses, then a 4th disconnect does not pause: the match plays on without them', () => {
+    const p = live();
+    for (let i = 0; i < 3; i += 1) p.pauseFor('a', 1000);
+    assert.deepEqual(p.room.budget.left, { pauses: 3, usedMs: 3000 });
+    p.room.setInput('a', keys({ right: true, seq: 1 }));
+
+    assert.equal(p.room.disconnect('a'), true);
+    assert.equal(p.room.phase, PHASES.PLAYING, 'no pause');
+    assert.equal(p.loop().running, true);
+    assert.equal(p.count('match:paused'), 3);
+    assert.deepEqual(p.last('match:away'), { who: 'left', secondsLeft: W / 1000 });
+    assert.deepEqual(p.room.inputs.left, NO_KEYS, 'their blob stands still');
+    assert.equal(p.room.budget.left.pauses, 3);
+
+    // The opponent can still play (and score) meanwhile.
+    assert.equal(p.room.setInput('b', keys({ left: true, seq: 1 })), true);
+    const x0 = p.room.state.right.x;
+    p.loop().tick();
+    assert.ok(p.room.state.right.x < x0);
+
+    // Back within the window: they just play on, no countdown.
+    const countdowns = p.count('countdown');
+    p.clock.advance(5000);
+    assert.equal(p.room.rejoin('a'), true);
+    assert.deepEqual(p.last('match:back'), { who: 'left' });
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.equal(p.count('countdown'), countdowns);
+    assert.equal(p.room.ack.left, 0);
+    assert.equal(p.room.setInput('a', keys({ right: true, seq: 1 })), true);
+    p.clock.advance(W);
+    assert.equal(p.room.phase, PHASES.PLAYING, 'the old deadline is gone');
+  });
+
+  test('no pause left and not back within 30 s: a timeout forfeit', () => {
+    const p = live();
+    for (let i = 0; i < 3; i += 1) p.pauseFor('a', 1000);
+    p.room.disconnect('a');
+    p.clock.advance(W - 1);
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    p.clock.advance(1);
+    assert.equal(p.room.phase, PHASES.ENDED);
+    assert.deepEqual(p.room.lastResult, { score: { left: 0, right: 0 }, winner: 'right', forfeit: true, reason: 'timeout' });
+  });
+
+  test('the 60 s total cuts a pause short; the match resumes while they are still away', () => {
+    const p = live();
+    p.pauseFor('a', 25_000);
+    p.pauseFor('a', 25_000);
+    assert.equal(p.room.budget.left.usedMs, 50_000);
+
+    p.room.disconnect('a');
+    assert.deepEqual(p.last('match:paused'), { who: 'left', secondsLeft: 10 }, 'what is left of the budget, not 30 s');
+    p.clock.advance(10_000 - 1);
+    assert.equal(p.room.phase, PHASES.PAUSED);
+    p.clock.advance(1);
+    assert.equal(p.room.phase, PHASES.COUNTDOWN, 'resumes with the normal countdown');
+    assert.equal(p.count('match:resumed'), 3);
+    assert.deepEqual(p.last('match:away'), { who: 'left', secondsLeft: 20 });
+    assert.equal(p.room.isAway('a'), true);
+    assert.equal(p.room.budget.left.usedMs, 60_000);
+    p.clock.advance(CD);
+    assert.equal(p.room.phase, PHASES.PLAYING);
+
+    // Their deadline is still 30 s after they dropped.
+    p.clock.advance(20_000 - CD - 1);
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    p.clock.advance(1);
+    assert.equal(p.room.phase, PHASES.ENDED);
+    assert.equal(p.room.lastResult.reason, 'timeout');
+    assert.equal(p.room.lastResult.winner, 'right');
+  });
+
+  test('a pause longer than what is left of the budget is capped; a spent budget does not pause', () => {
+    const p = live();
+    p.pauseFor('a', 29_000);
+    p.pauseFor('a', 29_000);
+    p.room.disconnect('a'); // 2 s left
+    assert.equal(p.last('match:paused').secondsLeft, 2);
+    p.clock.advance(2000);
+    assert.equal(p.room.phase, PHASES.COUNTDOWN);
+    p.clock.advance(CD);
+    p.room.rejoin('a');
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.equal(p.room.budget.left.usedMs, GAME.PAUSE_BUDGET_MS);
+    p.room.disconnect('a'); // no pause left
+    assert.equal(p.room.phase, PHASES.PLAYING);
+  });
+
+  test('the budget resets on a rematch', () => {
+    const p = live();
+    for (let i = 0; i < 3; i += 1) p.pauseFor('a', 1000);
+    p.room.score = { left: 0, right: 10 };
+    dropBallOn(p.room, 'left');
+    p.loop().tick();
+    assert.equal(p.room.phase, PHASES.ENDED);
+    p.room.rematch('a');
+    p.room.rematch('b');
+    assert.deepEqual(p.room.budget, { left: { pauses: 0, usedMs: 0 }, right: { pauses: 0, usedMs: 0 } });
+    p.clock.advance(CD);
+    p.room.disconnect('a');
+    assert.equal(p.room.phase, PHASES.PAUSED);
+  });
+
+  test("one player's pauses do not use up the other's", () => {
+    const p = live();
+    for (let i = 0; i < 3; i += 1) p.pauseFor('a', 1000);
+    assert.deepEqual(p.room.budget.right, { pauses: 0, usedMs: 0 });
+    p.pauseFor('b', 1000);
+    assert.deepEqual(p.room.budget.right, { pauses: 1, usedMs: 1000 });
+    assert.deepEqual(p.room.budget.left, { pauses: 3, usedMs: 3000 });
+  });
+
+  test('ball, players, score and serve are exactly the same before and after a pause', () => {
+    const p = live();
+    p.room.score = { left: 4, right: 6 };
+    p.room.state = { ...p.room.state, ball: { x: 321.25, y: 111.5, vx: 2.75, vy: -3.5 } };
+    p.loop().tick();
+    const before = structuredClone(p.room.state);
+    p.room.disconnect('a');
+    p.clock.advance(7000);
+    p.room.rejoin('a');
+    p.loop().tick(); // ticks during the countdown change nothing
+    p.clock.advance(CD);
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.deepEqual(p.room.state, before);
+    assert.deepEqual(p.room.score, { left: 4, right: 6 });
+
+    // A reload (new socket) never replays, cancels or awards a point.
+    for (let i = 0; i < 5; i += 1) {
+      p.room.reconnect('b');
+      p.clock.advance(CD);
+    }
+    assert.deepEqual(p.room.state, before);
+    assert.deepEqual(p.room.score, { left: 4, right: 6 });
+
+    // A pause during point_pause: same score, the same side serves.
+    const q = live();
+    dropBallOn(q.room, 'left');
+    q.loop().tick();
+    assert.equal(q.room.phase, PHASES.POINT_PAUSE);
+    assert.deepEqual(q.room.score, { left: 0, right: 1 });
+    q.room.disconnect('b');
+    q.clock.advance(5000);
+    q.room.rejoin('b');
+    assert.deepEqual(q.room.score, { left: 0, right: 1 });
+    assert.equal(q.room.state.ball.x, spawnX('left'), 'left lost the point, so left serves');
+    q.clock.advance(CD);
+    assert.equal(q.room.phase, PHASES.PLAYING);
+    assert.deepEqual(q.room.score, { left: 0, right: 1 });
+  });
+
+  test('a reload after the budget is spent does not pause or count down', () => {
+    const p = live();
+    for (let i = 0; i < 3; i += 1) {
+      p.room.reconnect('a');
+      p.clock.advance(CD);
+    }
+    assert.equal(p.count('match:paused'), 3);
+    const countdowns = p.count('countdown');
+    p.room.ack.left = 9;
+    assert.equal(p.room.reconnect('a'), true);
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.equal(p.count('match:paused'), 3);
+    assert.equal(p.count('countdown'), countdowns);
+    assert.equal(p.room.ack.left, 0, 'the new client counts seq from 0');
+  });
+
+  test('both away with no budget left: paused anyway, no point scored, the first deadline ends it', () => {
+    const p = live();
+    for (let i = 0; i < 3; i += 1) {
+      p.pauseFor('a', 1000);
+      p.pauseFor('b', 1000);
+    }
+    p.room.score = { left: 2, right: 3 };
+    p.room.disconnect('a');
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    p.clock.advance(5000);
+    p.room.disconnect('b');
+    assert.equal(p.room.phase, PHASES.PAUSED, 'nobody is present, so the match stops');
+    assert.equal(p.loop().running, false);
+    assert.deepEqual(p.last('match:paused'), { who: 'right', secondsLeft: 25 }, "until a's deadline");
+    dropBallOn(p.room, 'left');
+    const before = structuredClone(p.room.state);
+    p.loop().tick();
+    assert.deepEqual(p.room.state, before, 'nothing moves');
+    assert.deepEqual(p.room.score, { left: 2, right: 3 });
+    assert.deepEqual([p.room.budget.left.pauses, p.room.budget.right.pauses], [3, 3]);
+
+    p.clock.advance(25_000);
+    assert.equal(p.room.phase, PHASES.ENDED);
+    assert.deepEqual(p.room.lastResult, { score: { left: 2, right: 3 }, winner: 'right', forfeit: true, reason: 'timeout' });
+  });
+
+  test('both away does not use anyone budget; the one still away gets the normal rules', () => {
+    const p = live();
+    p.room.disconnect('a'); // a pauses (1 of 3)
+    p.clock.advance(10_000);
+    p.room.disconnect('b'); // both away: no pause counted for b
+    assert.equal(p.room.budget.right.pauses, 0);
+    p.clock.advance(15_000); // not charged to a
+    p.room.rejoin('a');
+    assert.equal(p.room.budget.left.usedMs, 10_000);
+    assert.equal(p.room.phase, PHASES.PAUSED, 'b has budget left, so b pauses');
+    assert.equal(p.room.budget.right.pauses, 1);
+    assert.deepEqual(p.last('match:paused'), { who: 'right', secondsLeft: 15 }, "until b's deadline");
+    p.clock.advance(5000);
+    p.room.rejoin('b');
+    assert.equal(p.room.budget.right.usedMs, 5000);
+    assert.equal(p.room.phase, PHASES.COUNTDOWN);
+
+    // b with no budget left: when a comes back, the match plays on without b.
+    const q = live();
+    for (let i = 0; i < 3; i += 1) q.pauseFor('b', 1000);
+    q.room.disconnect('a');
+    q.room.disconnect('b');
+    assert.equal(q.room.phase, PHASES.PAUSED);
+    q.room.rejoin('a');
+    assert.equal(q.room.phase, PHASES.COUNTDOWN, 'resumes while b is away');
+    assert.deepEqual(q.last('match:away'), { who: 'right', secondsLeft: W / 1000 });
+    assert.equal(q.room.isAway('b'), true);
+  });
+});
+
+describe('Room (P6: touch limit and ball held)', () => {
+  test('a player standing still under the serve loses the point once it has bounced on them 7 times', () => {
+    const p = playing(); // random 0.1: the first serve is above left ('a')
+    assert.equal(p.room.state.ball.x, spawnX('left'));
+    let bounces = 0;
+    let wasTouching = false;
+    while (p.room.phase === PHASES.PLAYING) {
+      p.loop().tick();
+      const touching = p.room.state.contact?.left === true;
+      if (touching && !wasTouching) bounces += 1;
+      wasTouching = touching;
+      assert.ok(bounces <= GAME.MAX_TOUCHES + 1, 'stopped at the 7th touch');
+    }
+    assert.equal(bounces, GAME.MAX_TOUCHES + 1);
+    assert.equal(p.room.phase, PHASES.POINT_PAUSE);
+    assert.deepEqual(p.room.score, { left: 0, right: 1 });
+    assert.equal(p.last('state').fault, 'touches');
+    assert.equal(p.room.snapshot().fault, 'touches');
+
+    p.timers.fireAll(); // the serve
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.equal('fault' in p.room.snapshot(), false, 'only during point_pause');
+    assert.equal(p.room.state.ball.x, spawnX('left'), 'left lost the point, so left serves');
+    assert.deepEqual(p.room.state.rally.touches, { left: 0, right: 0 }, 'reset on the serve');
+  });
+
+  test('the ball resting on a blob for over 12 s gives the point to the other side ("held")', () => {
+    const p = playing();
+    const blob = p.room.state.left;
+    p.room.state = {
+      ...p.room.state,
+      ball: { x: blob.x, y: blob.y - GAME.PLAYER_RADIUS - GAME.BALL_RADIUS, vx: 0, vy: 0 },
+    };
+    for (let i = 0; i < 360; i += 1) p.loop().tick();
+    assert.equal(p.room.phase, PHASES.PLAYING, 'exactly 12 s is still allowed');
+    assert.equal(p.room.state.rally.touches.left, 1, 'resting is one touch');
+    p.loop().tick();
+    assert.equal(p.room.phase, PHASES.POINT_PAUSE);
+    assert.deepEqual(p.room.score, { left: 0, right: 1 });
+    assert.equal(p.last('state').fault, 'held');
+  });
+
+  test('a point on the sand has no fault', () => {
+    const p = playing();
+    dropBallOn(p.room, 'right');
+    p.loop().tick();
+    assert.equal(p.room.phase, PHASES.POINT_PAUSE);
+    assert.equal('fault' in p.last('state'), false);
+  });
+
+  test('the touch count and side timer are frozen while paused and through the resume countdown', () => {
+    const p = playing({ now: () => 1_000_000 });
+    for (let i = 0; i < 60; i += 1) p.loop().tick(); // the serve has bounced once
+    const rally = structuredClone(p.room.state.rally);
+    assert.equal(rally.touches.left, 1);
+    p.room.disconnect('a');
+    p.loop().tick();
+    p.room.rejoin('a');
+    p.loop().tick(); // countdown
+    p.timers.fireAll();
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.deepEqual(p.room.state.rally, rally);
+  });
+
+  test('a normal rally across the net never trips the limits', () => {
+    const p = playing();
+    // The ball crosses the net every few ticks: never 7 touches or 12 s on one side.
+    for (let i = 0; i < 2000; i += 1) {
+      const toLeft = Math.floor(i / 30) % 2 === 0;
+      p.room.state = { ...p.room.state, ball: { x: toLeft ? 200 : 600, y: 100, vx: 0, vy: 0 } };
+      p.loop().tick();
+    }
+    assert.equal(p.room.phase, PHASES.PLAYING);
+    assert.deepEqual(p.room.score, { left: 0, right: 0 });
   });
 });

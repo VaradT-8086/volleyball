@@ -74,6 +74,12 @@ describe('Match model (workflow.md 4.2)', () => {
     await assert.rejects(new Match(badReason).validate());
   });
 
+  test('every forfeit reason is accepted: left, timeout and kicked', async () => {
+    for (const reason of ['left', 'timeout', 'kicked']) {
+      await new Match({ ...buildMatchDoc(summary({ forfeit: true, reason })), counted: true }).validate();
+    }
+  });
+
   test('has the indexes from section 4.2', () => {
     const keys = Match.schema.indexes().map(([fields, opts]) => [JSON.stringify(fields), Boolean(opts?.unique)]);
     assert.deepEqual(keys, [

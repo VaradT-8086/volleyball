@@ -109,6 +109,9 @@ function drawOverlay(ctx, lines) {
   });
 }
 
+const OPPONENT_AWAY = 'Opponent disconnected (no pauses left)';
+const FAULT_TEXT = { touches: 'Too many touches', held: 'Ball held too long' };
+
 // Text to show over the court for the current phase.
 export function overlayLines(state, view) {
   if (view.message) return [view.message, ...(view.subMessage ? [view.subMessage] : [])];
@@ -127,8 +130,16 @@ export function overlayLines(state, view) {
     }
     case 'countdown': {
       const left = Math.max(1, Math.ceil((view.countdownEndsAt - view.now) / 1000));
-      return [String(left)];
+      return view.opponentAway ? [String(left), OPPONENT_AWAY] : [String(left)];
     }
+    case 'point_pause': {
+      // The point was a rally fault (workflow.md 3.7), not the sand.
+      const fault = FAULT_TEXT[state.fault];
+      if (fault) return view.opponentAway ? [fault, OPPONENT_AWAY] : [fault];
+      return view.opponentAway ? [OPPONENT_AWAY] : [];
+    }
+    case 'playing':
+      return view.opponentAway ? [OPPONENT_AWAY] : [];
     case 'ended': {
       const won = view.matchEnd && view.side && view.matchEnd.winner === view.side;
       return [won ? 'You win!' : 'You lose', `${state.score.left} : ${state.score.right}`];
@@ -138,7 +149,7 @@ export function overlayLines(state, view) {
   }
 }
 
-// view: { side, opponent, readySent, countdownEndsAt, pausedUntil, reconnecting,
+// view: { side, opponent, readySent, countdownEndsAt, pausedUntil, opponentAway, reconnecting,
 //         stale, ping, now, matchEnd, message, subMessage }
 export function render(ctx, state, view = {}) {
   ctx.clearRect(0, 0, FIELD_W, FIELD_H);

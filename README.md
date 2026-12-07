@@ -69,7 +69,33 @@ Set `SIM_LAG_MS` in `.env` (for example `150` or `250`) to delay every socket me
 
 Start the server on one machine with `NODE_ENV=development` (so the login cookie works over plain HTTP) and open `http://<that machine's IP>:3000` on both. The Copy button needs HTTPS or localhost, so over plain HTTP it selects the code for you to copy with Ctrl+C.
 
+The socket only accepts pages served by this server's own address. If the page is opened from another address (another port or host name), list that origin in `ALLOWED_ORIGINS` in `.env`, for example `ALLOWED_ORIGINS=http://192.168.1.20:3000`.
+
 Login uses an `httpOnly`, `SameSite=Strict` cookie (`Secure` when `NODE_ENV=production`) holding a 24-hour JWT. Register and login are rate limited, and a wrong username or password always shows the same "Invalid username or password" message.
+
+### Anti-cheat
+
+The server runs the whole game. Clients only send key states (`left`, `right`, `jump` and an increasing `seq`), plus menu actions like `ready` and `queue:join`. Positions, score, sides, winner, time and stats are all computed or chosen on the server, and only the server writes results, when a match ends.
+
+- **Login**:
+  - an `httpOnly`, `SameSite=Strict` cookie, and a JWT that a password change invalidates
+  - auth requests must be JSON
+  - register, login, change password and delete account are rate limited
+- **Socket handshake**: needs a valid login. A page from another site is refused by the Origin check.
+- **Every message is checked**:
+  - its exact shape: unknown events, extra fields and extra arguments are rejected with `invalid_message` and count as a strike
+  - a rate limit: inputs 60 per second, other events 10 per second; extra messages are dropped
+  - inputs with an old or repeated `seq` are ignored
+- **Breaking the rules**: a sustained flood (3 seconds' worth of extra messages) or 10 strikes removes the socket. A match in progress is lost at once by forfeit, and the result is saved.
+- **Stalling**: at most 3 pauses and 60 s of pause per player per match. After that a disconnect no longer pauses: the match plays on without them (their blob stands still), and after 30 s away they lose by forfeit. A pause never changes the ball, the score or the serve. Keeping the ball on your own side doesn't work either: the 7th touch before it crosses the net, or 12 s on one side, gives the point to the opponent (checked by the server every tick).
+- **Room codes**: about 887 million of them, and 5 join attempts per minute.
+- **Other rules**: one live socket per account, you are never paired with yourself, and at most 5 counted matches per day between the same two accounts.
+
+Known limits:
+- A bot pressing keys looks like a person.
+- Anyone can lock a username's login for 15 minutes with 5 wrong passwords. This is the tradeoff for blocking password guessing.
+
+`npm run test:cheating` runs the cheating tests. The full list is in [docs/workflow.md](docs/workflow.md), sections 3.8 and 5.4.
 
 ### Controls
 
@@ -83,6 +109,13 @@ Login uses an `httpOnly`, `SameSite=Strict` cookie (`Secure` when `NODE_ENV=prod
 
 Each player controls their own blob. Keys are released when the tab loses focus.
 
+### Game rules
+
+- The ball touching the sand on your half is a point for your opponent. The next serve goes above the player who lost the point.
+- First to 11 with a 2-point lead wins, or the first to 15.
+- Each side may touch the ball at most 6 times before it crosses the net. One bounce is one touch, and the serve landing on you is the first. The 7th touch is a point for the opponent ("Too many touches").
+- A ball kept on one side for more than 12 s is a point for the opponent ("Ball held too long").
+
 ## Scripts
 
 | Script | What it does |
@@ -92,6 +125,7 @@ Each player controls their own blob. Keys are released when the tab loses focus.
 | `npm test` | all tests (`node --test`) |
 | `npm run test:unit` | unit tests only |
 | `npm run test:integration` | integration tests only (in-memory MongoDB, never your real database) |
+| `npm run test:cheating` | the cheating tests (`test/cheating.test.js`, in-memory MongoDB) |
 | `npm run lint` | ESLint |
 
 The first test run downloads a MongoDB binary for `mongodb-memory-server`, so it needs network access. Later runs use the cached copy.

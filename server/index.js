@@ -14,6 +14,7 @@ import { applySecurity } from './core/security.js';
 import { createAuthRouter } from './auth/auth.routes.js';
 import { createSocketAuth, disconnectUserSockets } from './gateway/authMiddleware.js';
 import { attachGateway } from './gateway/socket.js';
+import { createOriginCheck } from './gateway/origin.js';
 import { recordMatch } from './stats/stats.service.js';
 import { Match } from './stats/match.model.js';
 import { User } from './auth/user.model.js';
@@ -100,8 +101,9 @@ export function createServer(
     },
   });
   const server = http.createServer(app);
-  // No CORS option: browsers may only connect from the same origin.
-  io = new Server(server, { maxHttpBufferSize: 1024 });
+  // No CORS option, and the Origin check refuses pages from other sites
+  // (workflow.md 3.8); ALLOWED_ORIGINS adds origins for LAN testing.
+  io = new Server(server, { maxHttpBufferSize: 1024, allowRequest: createOriginCheck(config.allowedOrigins ?? []) });
   io.engine.use(cookieParser());
   io.use(createSocketAuth({ jwtSecret: config.jwtSecret, ...(loadUser && { loadUser }) }));
   gateway = attachGateway(io, {

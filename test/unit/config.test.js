@@ -80,3 +80,36 @@ test('SIM_LAG_MS must be an integer from 0 to 1000', () => {
     assert.throws(() => loadConfig({ ...validEnv, SIM_LAG_MS: bad }), /SIM_LAG_MS/, bad);
   }
 });
+
+test('ALLOWED_ORIGINS: empty by default, parsed and normalised', () => {
+  assert.deepEqual(loadConfig(validEnv).allowedOrigins, []);
+  assert.deepEqual(loadConfig({ ...validEnv, ALLOWED_ORIGINS: ' ' }).allowedOrigins, []);
+  const config = loadConfig({ ...validEnv, ALLOWED_ORIGINS: 'http://192.168.1.20:3000, https://Example.com/ ,' });
+  assert.deepEqual(config.allowedOrigins, ['http://192.168.1.20:3000', 'https://example.com']);
+  assert.ok(Object.isFrozen(config.allowedOrigins));
+});
+
+test('ALLOWED_ORIGINS rejects anything that is not an http(s) origin', () => {
+  for (const bad of ['null', '*', 'example.com', 'ftp://example.com', 'http://example.com/path', 'http://a.com?x=1', 'http://user@a.com']) {
+    assert.throws(() => loadConfig({ ...validEnv, ALLOWED_ORIGINS: bad }), /ALLOWED_ORIGINS/, bad);
+  }
+});
+
+test('gateway limits match workflow.md section 3.14', () => {
+  assert.equal(GAME.INPUT_RATE_LIMIT, 60);
+  assert.equal(GAME.EVENT_RATE_LIMIT, 10);
+  assert.equal(GAME.RATE_LIMIT_KICK_SECONDS, 3);
+  assert.equal(GAME.MAX_STRIKES, 10);
+  assert.equal(GAME.JOIN_RATE_LIMIT, 5);
+});
+
+test('pause budget matches workflow.md section 3.14', () => {
+  assert.equal(GAME.PAUSE_LIMIT, 3);
+  assert.equal(GAME.PAUSE_BUDGET_MS, 60000);
+});
+
+test('rally limits match workflow.md section 3.14', () => {
+  assert.equal(GAME.MAX_TOUCHES, 6);
+  assert.equal(GAME.TOUCH_COOLDOWN_TICKS, 5);
+  assert.equal(GAME.MAX_SIDE_TIME_MS, 12000);
+});

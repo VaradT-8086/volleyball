@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { GAME } from '../core/config.js';
 import { createLoop as defaultCreateLoop } from './loop.js';
 import { step, stepPlayers } from './physics.js';
-import { addPoint, initialState, nextServeSide, scorerFor, serveState, winner } from './rules.js';
+import { addPoint, initialState, nextServeSide, scorerFor, serveState, trackRally, winner } from './rules.js';
 
 export const PHASES = Object.freeze({
   WAITING_OPPONENT: 'waiting_opponent',
@@ -55,6 +55,8 @@ export class Room {
     this.seats = { left: null, right: null };
     this.loop = createLoop({ tickMs: 1000 / C.TICK_RATE, onTick: () => this.tick() });
     this.phaseTimer = null;
+    this.deadlineTimer = null;
+    this.pauseTimer = null;
     this.reset();
     this.phase = phase;
   }
@@ -73,8 +75,12 @@ export class Room {
     this.winner = null;
     this.startedAt = null;
     this.endedAt = null;
-    this.away = new Map(); // side -> rejoin deadline (ms), while paused
+    this.clearAwayTimers();
+    this.away = new Map(); // side -> { deadline (ms), pausing: true | false | null (both away) }
+    this.budget = { left: { pauses: 0, usedMs: 0 }, right: { pauses: 0, usedMs: 0 } };
+    this.accruedAt = this.now();
     this.pendingServe = null; // serve side owed when a point_pause is interrupted
+    this.fault = null; // 'touches' or 'held' when the last point was a rally fault
     this.lastResult = null; // the match:end payload, re-sent on rejoin
   }
 
@@ -118,11 +124,16 @@ export class Room {
   }
 
   // Only the three key booleans are kept; any other field is ignored.
+  // `seq` must be greater than the last accepted one: replays and old
+  // messages are dropped (workflow.md 3.8). The count starts again at 0 for a
+  // new match (reset) and when the player rejoins.
   setInput(id, input) {
     const side = this.sideOf(id);
-    if (!side || !INPUT_PHASES.has(this.phase)) return;
+    if (!side || !INPUT_PHASES.has(this.phase)) return false;
+    if (input.seq <= this.ack[side]) return false;
     this.inputs[side] = { left: input.left, right: input.right, jump: input.jump };
     this.ack[side] = input.seq;
+    return true;
   }
 
   // Play again (workflow.md 3.11, 3.12): once both players ask, a new match
@@ -137,60 +148,184 @@ export class Room {
     this.startCountdown();
   }
 
-  // A player dropped (closed tab, lost connection): freeze everything and
-  // give them REJOIN_WINDOW_MS to come back (workflow.md 3.10). Allowed while
-  // the match runs, or while paused if the other player drops too.
+  // Pause budget (workflow.md 3.10): each player gets at most PAUSE_LIMIT
+  // pauses and PAUSE_BUDGET_MS of pause time per match. Only their own
+  // disconnects count, and only while the other player is present.
+  canPause(side) {
+    const b = this.budget[side];
+    return b.pauses < this.C.PAUSE_LIMIT && b.usedMs < this.C.PAUSE_BUDGET_MS;
+  }
+
+  pauseLeftMs(side) {
+    return Math.max(0, this.C.PAUSE_BUDGET_MS - this.budget[side].usedMs);
+  }
+
+  // Charges the time since the last change to the side holding the match
+  // paused. Runs before every change. Nothing is charged while both players
+  // are away: then nobody's absence alone holds the match.
+  accrue() {
+    const t = this.now();
+    if (this.away.size === 1) {
+      for (const [side, a] of this.away) if (a.pausing) this.budget[side].usedMs += t - this.accruedAt;
+    }
+    this.accruedAt = t;
+  }
+
+  // A player who is the only one away: they pause the match if their budget
+  // allows (one pause used), otherwise the match plays on without them.
+  decide(side) {
+    const a = this.away.get(side);
+    if (this.canPause(side)) {
+      this.budget[side].pauses += 1;
+      a.pausing = true;
+    } else {
+      a.pausing = false;
+    }
+    return a.pausing;
+  }
+
+  // Derives the phase and timers from who is away (workflow.md 3.10). The
+  // match is paused while both players are away, or while the one away is
+  // pausing; otherwise it runs. `nowAway`: sides that just started being
+  // away without a pause (the other player gets match:away).
+  settle(nowAway = []) {
+    const t = this.now();
+    this.clearAwayTimers();
+    const entries = [...this.away];
+    const paused = entries.length === 2 || entries.some(([, a]) => a.pausing);
+
+    // The first deadline to pass is a forfeit: that player loses.
+    if (entries.length > 0) {
+      const [side, a] = entries.reduce((x, y) => (y[1].deadline < x[1].deadline ? y : x));
+      this.deadlineTimer = this.timers.setTimeout(() => {
+        this.deadlineTimer = null;
+        if (this.inMatch && this.away.has(side)) this.end(otherSide(side), { forfeit: 'timeout' });
+      }, Math.max(0, a.deadline - t));
+    }
+
+    // One player away and pausing: the pause ends when their budget runs out,
+    // if that comes before their deadline.
+    let pauseEndsAt = Math.min(...entries.map(([, a]) => a.deadline));
+    if (entries.length === 1 && entries[0][1].pausing) {
+      const [side, a] = entries[0];
+      const budgetEnd = t + this.pauseLeftMs(side);
+      if (budgetEnd < a.deadline) {
+        pauseEndsAt = budgetEnd;
+        this.pauseTimer = this.timers.setTimeout(() => {
+          this.pauseTimer = null;
+          this.budgetRanOut(side);
+        }, budgetEnd - t);
+      }
+    }
+
+    if (paused) {
+      if (this.phase !== PHASES.PAUSED) {
+        this.loop.stop();
+        this.clearPhaseTimer();
+        this.phase = PHASES.PAUSED;
+      }
+      const who = entries.at(-1)[0]; // the only one away, or the one who just dropped
+      this.broadcast('match:paused', { who, secondsLeft: Math.max(0, Math.ceil((pauseEndsAt - t) / 1000)) });
+      this.broadcastState();
+    } else if (this.phase === PHASES.PAUSED) {
+      this.resume();
+    }
+    for (const side of nowAway) {
+      const a = this.away.get(side);
+      if (a) this.broadcast('match:away', { who: side, secondsLeft: Math.max(0, Math.ceil((a.deadline - t) / 1000)) });
+    }
+  }
+
+  // Out of `paused`: the owed serve (if the pause came during point_pause),
+  // then a countdown for both; ball, players and score are as they were.
+  resume() {
+    if (this.pendingServe) {
+      this.state = serveState(this.state, this.pendingServe, this.C);
+      this.pendingServe = null;
+      this.fault = null;
+    }
+    this.broadcast('match:resumed');
+    this.beginCountdown();
+  }
+
+  // The away player's pause budget ran out: the match goes on without them.
+  budgetRanOut(side) {
+    const a = this.away.get(side);
+    if (!this.inMatch || !a?.pausing) return;
+    this.accrue();
+    a.pausing = false;
+    this.settle([side]);
+  }
+
+  clearAwayTimers() {
+    if (this.deadlineTimer !== null) this.timers.clearTimeout(this.deadlineTimer);
+    if (this.pauseTimer !== null) this.timers.clearTimeout(this.pauseTimer);
+    this.deadlineTimer = null;
+    this.pauseTimer = null;
+  }
+
+  // A player dropped (closed tab, lost connection) during a match. They have
+  // REJOIN_WINDOW_MS to come back or they forfeit (workflow.md 3.10). With
+  // pause budget left the match is frozen meanwhile; without it, it plays on
+  // and their blob stands still. If the other player is away too, the match
+  // is paused whatever the budget and no pause is counted.
   disconnect(id) {
     const side = this.sideOf(id);
     if (!side || this.away.has(side)) return false;
     if (!RUNNING.has(this.phase) && this.phase !== PHASES.PAUSED) return false;
-    if (this.phase !== PHASES.PAUSED) {
-      this.loop.stop();
-      this.clearPhaseTimer();
-      this.phase = PHASES.PAUSED;
-    }
+    this.accrue();
     this.inputs[side] = NO_KEYS;
-    this.away.set(side, this.now() + this.C.REJOIN_WINDOW_MS);
-    this.broadcast('match:paused', { who: side, secondsLeft: Math.round(this.C.REJOIN_WINDOW_MS / 1000) });
-    this.broadcastState();
-    this.armDeadline();
+    this.away.set(side, { deadline: this.now() + this.C.REJOIN_WINDOW_MS, pausing: null });
+    const alone = this.away.size === 1;
+    const pausing = alone ? this.decide(side) : null;
+    this.settle(alone && !pausing ? [side] : []);
     return true;
   }
 
-  // The same user is back. When nobody is away any more: a 3-second
-  // countdown for both, then play goes on from the frozen state.
+  // The same user is back. If they were holding the match paused and nobody
+  // else is, a 3-second countdown for both, then play goes on from the frozen
+  // state. If the match was playing on without them, they just play on.
   rejoin(id) {
     const side = this.sideOf(id);
-    if (!side || this.phase !== PHASES.PAUSED || !this.away.has(side)) return false;
+    if (!side || !this.inMatch || !this.away.has(side)) return false;
+    this.accrue();
+    const { pausing } = this.away.get(side);
     this.away.delete(side);
     this.inputs[side] = NO_KEYS;
     this.ack[side] = 0; // the rejoining client counts seq from 0 again
-    if (this.away.size > 0) {
-      this.armDeadline();
-      return true;
-    }
-    if (this.pendingServe) {
-      this.state = serveState(this.state, this.pendingServe, this.C);
-      this.pendingServe = null;
-    }
-    this.broadcast('match:resumed');
-    this.beginCountdown();
+    // The other player may still be away: normal rules for them now.
+    const nowAway = [];
+    for (const [other, a] of this.away) if (a.pausing === null && !this.decide(other)) nowAway.push(other);
+    this.settle(nowAway);
+    if (pausing === false) this.broadcast('match:back', { who: side });
     return true;
   }
 
-  // A deliberate leave (Leave match, Back to menu, Log out) during a match:
-  // the leaver loses at once.
-  forfeit(id) {
+  // A new socket for a player who never dropped (second tab, replaced
+  // socket). With pause budget left it is a pause and a resume, so the new
+  // client starts in sync; without it (or while the match is paused anyway)
+  // only the seq count starts again, so reloading cannot stall the match.
+  reconnect(id) {
     const side = this.sideOf(id);
     if (!side || !this.inMatch) return false;
-    this.end(otherSide(side), { forfeit: 'left' });
+    if (this.away.has(side)) return this.rejoin(id);
+    if (this.phase !== PHASES.PAUSED && this.canPause(side) && !this.away.has(otherSide(side))) {
+      this.disconnect(id);
+      return this.rejoin(id);
+    }
+    this.inputs[side] = NO_KEYS;
+    this.ack[side] = 0;
     return true;
   }
 
-  // The first player to drop loses when their deadline passes.
-  armDeadline() {
-    const [side, at] = [...this.away].sort((a, b) => a[1] - b[1])[0];
-    this.setPhaseTimer(() => this.end(otherSide(side), { forfeit: 'timeout' }), Math.max(0, at - this.now()));
+  // A deliberate leave (Leave match, Back to menu, Log out) during a match,
+  // or removal for breaking the rules (`reason` 'kicked', workflow.md 3.8):
+  // the leaver loses at once, never a pause.
+  forfeit(id, reason = 'left') {
+    const side = this.sideOf(id);
+    if (!side || !this.inMatch) return false;
+    this.end(otherSide(side), { forfeit: reason });
+    return true;
   }
 
   startCountdown() {
@@ -217,6 +352,15 @@ export class Room {
       if (this.state.landed) {
         this.scorePoint(scorerFor(this.state.landed));
         if (this.phase === PHASES.ENDED) return;
+      } else {
+        // Rally limits (workflow.md 3.7): too many touches, or the ball held
+        // on one side too long, is a point for the other side.
+        const { rally, fault } = trackRally(this.state.rally, this.state.ball, this.state.contact, this.C);
+        this.state = { ...this.state, rally };
+        if (fault) {
+          this.scorePoint(otherSide(fault.side), fault.fault);
+          if (this.phase === PHASES.ENDED) return;
+        }
       }
     } else if (this.phase === PHASES.POINT_PAUSE) {
       this.state = stepPlayers(this.state, this.inputs, this.C);
@@ -224,8 +368,11 @@ export class Room {
     this.broadcastState();
   }
 
-  scorePoint(scorer) {
+  // `fault`: null when the ball touched the sand, or the rally fault that
+  // gave the point ('touches' or 'held'), sent in `state` during point_pause.
+  scorePoint(scorer, fault = null) {
     this.score = addPoint(this.score, scorer);
+    this.fault = fault;
     const won = winner(this.score, this.C);
     if (won) {
       this.end(won);
@@ -236,12 +383,14 @@ export class Room {
     this.setPhaseTimer(() => {
       this.state = serveState(this.state, this.pendingServe, this.C);
       this.pendingServe = null;
+      this.fault = null;
       this.phase = PHASES.PLAYING;
     }, this.C.POINT_PAUSE_MS);
   }
 
   // `forfeit` is false for a normal end, or the reason the loser forfeited:
-  // 'left' (deliberate leave or Log out) or 'timeout' (rejoin window ran out).
+  // 'left' (deliberate leave or Log out), 'timeout' (rejoin window ran out)
+  // or 'kicked' (removed for breaking the rules).
   // The room does not send match:end itself: it carries each player's saved
   // stats, so the gateway sends it once the result is saved (workflow.md 3.11).
   end(won, { forfeit = false } = {}) {
@@ -251,6 +400,8 @@ export class Room {
     this.pendingServe = null;
     this.loop.stop();
     this.clearPhaseTimer();
+    this.clearAwayTimers();
+    this.away.clear();
     this.lastResult = forfeit
       ? { score: { ...this.score }, winner: won, forfeit: true, reason: forfeit }
       : { score: { ...this.score }, winner: won, forfeit: false };
@@ -294,6 +445,8 @@ export class Room {
       right: body(this.state.right),
       score: { ...this.score },
       ack: { ...this.ack },
+      // Why the last point was given, only while its point_pause lasts.
+      ...(this.fault && this.phase === PHASES.POINT_PAUSE && { fault: this.fault }),
     };
   }
 
@@ -305,5 +458,6 @@ export class Room {
   dispose() {
     this.loop.stop();
     this.clearPhaseTimer();
+    this.clearAwayTimers();
   }
 }
