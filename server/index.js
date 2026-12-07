@@ -15,6 +15,7 @@ import { createAuthRouter } from './auth/auth.routes.js';
 import { createSocketAuth, disconnectUserSockets } from './gateway/authMiddleware.js';
 import { attachGateway } from './gateway/socket.js';
 import { recordMatch } from './stats/stats.service.js';
+import { createLeaderboard } from './leaderboard/leaderboard.service.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
@@ -36,10 +37,16 @@ export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
   return app;
 }
 
-// Saves a finished match (M7) and gives each player's new stats for match:end.
-export async function saveResult(match) {
-  const { counted, stats } = await recordMatch(match);
-  return { counted, stats };
+// Saves a finished match (M7) and gives each player's new stats and rank
+// for match:end. A counted match clears the leaderboard cache.
+export function createSaveResult(leaderboard) {
+  return async (match) => {
+    const { counted, stats } = await recordMatch(match);
+    if (counted) leaderboard.invalidate();
+    const withRank = {};
+    for (const [userId, s] of Object.entries(stats)) withRank[userId] = { ...s, rank: await leaderboard.rankOf(s) };
+    return { counted, stats: withRank };
+  };
 }
 
 // App, HTTP server and Socket.IO wired together, not yet listening.
@@ -47,7 +54,7 @@ export async function saveResult(match) {
 // `recordTimeoutMs` are for tests; by default results are saved to MongoDB.
 export function createServer(
   config,
-  { loadUser, roomOptions, registryOptions, recordResult = saveResult, recordTimeoutMs } = {},
+  { loadUser, roomOptions, registryOptions, recordResult, recordTimeoutMs, leaderboard = createLeaderboard() } = {},
 ) {
   let io = null;
   let gateway = null;
@@ -70,7 +77,7 @@ export function createServer(
     roomOptions,
     registryOptions,
     lagMs: config.simLagMs ?? 0,
-    recordResult,
+    recordResult: recordResult ?? createSaveResult(leaderboard),
     ...(recordTimeoutMs !== undefined && { recordTimeoutMs }),
   });
   return { app, server, io, gateway };
