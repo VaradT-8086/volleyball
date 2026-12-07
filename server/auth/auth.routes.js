@@ -1,0 +1,85 @@
+// M2: /api/auth/* (workflow.md sections 3.2 and 4.3).
+import express from 'express';
+import { AppError } from '../core/errors.js';
+import { createLimiter } from './rateLimit.js';
+import { requireAuth } from './requireAuth.js';
+import { parseCredentials } from './validators.js';
+import { signToken } from './token.js';
+import { toPublic } from './user.model.js';
+import * as auth from './auth.service.js';
+
+const MINUTE = 60 * 1000;
+const COOKIE = 'token';
+const COOKIE_MAX_AGE_MS = 24 * 60 * MINUTE; // matches GAME.JWT_TTL
+
+export const LIMITS = Object.freeze({
+  register: { limit: 5, windowMs: 60 * MINUTE }, // per IP, every attempt
+  loginIp: { limit: 10, windowMs: 15 * MINUTE }, // per IP, every attempt
+  loginUser: { limit: 5, windowMs: 15 * MINUTE }, // per username, failures only
+});
+
+const rateLimited = () => new AppError('rate_limited', 429);
+
+// Auth POSTs must be JSON: a cross-site form cannot send that without CORS,
+// which is off. Extra CSRF protection on top of SameSite=Strict.
+function requireJson(req, _res, next) {
+  if (!req.is('application/json')) return next(new AppError('unsupported_media_type', 415));
+  return next();
+}
+
+export function createAuthRouter({ jwtSecret, isProduction = false, onLogout = () => {}, now = Date.now }) {
+  if (!jwtSecret) throw new Error('createAuthRouter: jwtSecret is required');
+
+  const registerLimit = createLimiter({ ...LIMITS.register, now });
+  const loginIpLimit = createLimiter({ ...LIMITS.loginIp, now });
+  const loginUserLimit = createLimiter({ ...LIMITS.loginUser, now });
+
+  const cookieOptions = { httpOnly: true, sameSite: 'strict', secure: isProduction, path: '/' };
+  const setCookie = (res, user) =>
+    res.cookie(COOKIE, signToken({ id: user._id, username: user.username }, jwtSecret), {
+      ...cookieOptions,
+      maxAge: COOKIE_MAX_AGE_MS,
+    });
+
+  const router = express.Router();
+  router.use((req, res, next) => (req.method === 'POST' ? requireJson(req, res, next) : next()));
+  const authenticated = requireAuth(jwtSecret);
+
+  router.post('/register', async (req, res) => {
+    if (!registerLimit.hit(req.ip)) throw rateLimited();
+    const { username, password } = parseCredentials(req.body);
+    const user = await auth.register(username, password);
+    setCookie(res, user);
+    res.status(201).json({ username: user.username });
+  });
+
+  router.post('/login', async (req, res) => {
+    if (!loginIpLimit.hit(req.ip)) throw rateLimited();
+    const { username, password } = parseCredentials(req.body, { checkRules: false });
+    const userKey = username.slice(0, 32).toLowerCase();
+    if (loginUserLimit.isBlocked(userKey)) throw rateLimited();
+    let user;
+    try {
+      user = await auth.login(username, password);
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'invalid_credentials') loginUserLimit.hit(userKey);
+      throw err;
+    }
+    loginUserLimit.reset(userKey);
+    setCookie(res, user);
+    res.status(200).json(toPublic(user));
+  });
+
+  router.post('/logout', authenticated, (req, res) => {
+    res.clearCookie(COOKIE, cookieOptions);
+    onLogout(req.user.id);
+    res.status(204).end();
+  });
+
+  router.get('/me', authenticated, (req, res) => {
+    // rank comes with the leaderboard in P5.
+    res.json({ ...toPublic(req.user.doc), rank: null });
+  });
+
+  return router;
+}

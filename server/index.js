@@ -10,12 +10,15 @@ import { logger } from './core/logger.js';
 import { errorHandler, notFound } from './core/errors.js';
 import { applySecurity } from './core/security.js';
 import { attachOfflineRoom } from './game/offlineRoom.js';
+import { createAuthRouter } from './auth/auth.routes.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
-export function createApp() {
+export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
   const app = express();
   applySecurity(app);
+
+  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout }));
 
   app.get('/health', (_req, res) => {
     const up = isDbUp();
@@ -33,7 +36,7 @@ export async function start() {
   const config = loadConfig();
   await connectDb(config.mongodbUri);
 
-  const app = createApp();
+  const app = createApp({ jwtSecret: config.jwtSecret, isProduction: config.isProduction });
   const server = http.createServer(app);
   // No CORS option: browsers may only connect from the same origin.
   const io = new Server(server, { maxHttpBufferSize: 1024 });
