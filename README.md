@@ -24,7 +24,7 @@ Open http://localhost:3000. `GET /health` returns `{ "ok": true, "db": "up" }` w
 
 The server reads `.env` on startup and exits with a clear message if `MONGODB_URI` or `JWT_SECRET` is missing.
 
-## Play (P5: stats and leaderboard)
+## Play (P5.5: accounts and admin scripts)
 
 Every player needs an account. Opening http://localhost:3000 shows the login screen; use **Register** to create an account (username 3 to 16 letters, digits or `_`; password at least 8 characters). Log in as two **different** accounts: tabs in one browser share the login cookie, so use a normal and a private window, two browsers, or two machines.
 
@@ -51,6 +51,15 @@ Every match with at least one point played is saved, forfeits included (the play
 Saving uses a MongoDB transaction, so the database must be Atlas or a replica set (a standalone local `mongod` cannot save results).
 
 The game draws positions 100 ms behind the server and blends between updates, so movement stays smooth on slower connections. Your round-trip time (ping) is shown in the top-left corner.
+
+### Your account
+
+On your own profile (menu → **My profile**):
+
+- **Change password**: enter the current and a new password (at least 8 characters, different from the current one). Every other device logged in to the account is logged out, and a match in progress there is lost by forfeit. 5 attempts per 15 minutes.
+- **Delete account**: asks for your password. A match in progress is lost by forfeit, then the account, stats and rank are deleted for good. Saved matches keep your name, and the username can be registered again.
+
+There are no security questions and no email. If you forget your password, ask the admin to reset it (below): log in with the temporary password and the game asks you to choose a new one before anything else.
 
 ### Lag testing
 
@@ -86,3 +95,23 @@ Each player controls their own blob. Keys are released when the tab loses focus.
 | `npm run lint` | ESLint |
 
 The first test run downloads a MongoDB binary for `mongodb-memory-server`, so it needs network access. Later runs use the cached copy.
+
+## Admin scripts
+
+Both read `.env` and work on the database in `MONGODB_URI`, so set `.env` first. They never print password hashes.
+
+```bash
+npm run reset-password <username>
+```
+
+Sets a random 16-character temporary password, prints it once, and logs the player out everywhere. Give it to the player: at their next login they must choose a new password. An unknown username prints `No user named "<name>".` and exits with code 1. A browser tab that is already connected to the running server stays connected until it reconnects; every new request and reconnect is refused.
+
+```bash
+npm run cleanup-accounts                       # dry run: lists the accounts and the count
+npm run cleanup-accounts -- --apply            # deletes them
+npm run cleanup-accounts -- --days 30          # inactive for 30 days instead of 90
+```
+
+Finds accounts with no matches (none counted and none saved) and no login for 90 days (or, if they never logged in, created that long ago). Nothing is deleted without `--apply`. Note the `--` before the options: npm needs it to pass them on.
+
+After upgrading to this version every player logs in once: older login cookies are no longer accepted.
