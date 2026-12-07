@@ -1,6 +1,6 @@
 # Volleyball Game: Modules, Phases and Workflow
 
-Status: draft v2, 2026-12-07 (P6 done)
+Status: v1.0, 2026-12-07 (P7 done; local/LAN release, deployment deferred)
 Spec: [Volleyball Game: Scope, Specification and Requirements](https://claude.ai/artifact/5Bx1kN9a8pv9nuzqUdELvg)
 
 A real-time 2D beach volleyball game for two players in the browser. Players create an account, log in, wait in a matchmaking queue (or share a room code), and play live. The server runs the whole game and cannot be cheated from the client. Every finished match updates the players' stats, and a leaderboard ranks everyone.
@@ -363,10 +363,17 @@ Done when: all tests pass and the manual checklist is complete.
 
 ### P7. Release
 
-- [ ] README: description, screenshots, how to run, controls, architecture, anti-cheat summary
-- [ ] Optional deploy: a Node host with WebSocket support plus MongoDB Atlas, with secrets set there
-- [ ] Release checklist (section 5.6)
-- [ ] Tag `v1.0`
+Decided: a local / LAN release only. Deployment is deferred; the checklist for later is in section 7 (P7).
+
+- [x] README: description, screenshots, features, how to play, how to run (locally and on two computers), project structure, architecture, anti-cheat summary, tests, known limits, license
+- [x] `LICENSE` (MIT), `CHANGELOG.md` (one section per phase), `package.json` at 1.0.0 with `engines` (Node 26+), license and keywords
+- [x] `.env.example` lists every variable the server reads (`LOG_LEVEL` added); `.gitignore` covers `.env`
+- [x] `npm audit` run and reported (no dependency changes without approval)
+- [ ] ~~Optional deploy~~: deferred (section 7, P7)
+- [x] Release checklist (section 5.6), local version
+- [ ] Tag `v1.0`: done by the maintainer after merging, not on the release branch
+
+Done when: lint and all tests pass, the README lets a newcomer run and play the game on one or two computers, and the deferred deployment items are recorded.
 
 ---
 
@@ -785,12 +792,12 @@ All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `403`
 
 ### 5.1 Setup
 
-You need Node.js LTS (22.x or newer), Git, and MongoDB. A free MongoDB Atlas cluster is recommended because it supports transactions; a local MongoDB run as a single-node replica set also works.
+You need Node.js 26 or newer (`engines` in `package.json`), Git, and MongoDB. A free MongoDB Atlas cluster is recommended because it supports transactions; a local MongoDB run as a single-node replica set also works.
 
 ```bash
 git clone <repo-url> volleyball
 cd volleyball
-npm install
+npm ci
 cp .env.example .env
 npm run dev        # http://localhost:3000
 ```
@@ -802,6 +809,7 @@ npm run dev        # http://localhost:3000
 | `JWT_SECRET` | 64 random hex characters | signs login tokens; never commit it |
 | `NODE_ENV` | `development` | `production` turns on `Secure` cookies and hides debug logs |
 | `SIM_LAG_MS` | `0` | lag testing only: delays every socket message by this many ms in total (half each way); ignored in production |
+| `LOG_LEVEL` | empty | optional: `debug`, `info`, `warn`, `error` or `silent`; empty means `debug` in development and `info` in production (silent under tests) |
 | `ALLOWED_ORIGINS` | empty | optional, comma-separated page origins allowed to open a socket besides the server's own host, e.g. `http://192.168.1.20:3000` (LAN testing); each must be an `http(s)` origin with no path (P6) |
 
 Generate a secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
@@ -916,21 +924,25 @@ The rally limits are unit-tested in `rules.test.js` and `room.test.js`, not in t
 
 ### 5.6 Release checklist
 
-- [ ] Lint and all tests pass on a clean clone
-- [ ] `.env` is not in Git; `.env.example` is complete
-- [ ] Fresh `JWT_SECRET` in the deployed environment; `NODE_ENV=production`; HTTPS on
-- [ ] Database indexes created
-- [ ] Manual checklist passed on the deployed URL (if deployed)
-- [ ] README with screenshots; tag `v1.0`
+For the v1.0 local / LAN release (P7):
+
+- [x] Lint and all tests pass on a clean clone (`npm ci`, `npm run lint`, `npm test`)
+- [x] `.env` is not in Git; `.env.example` is complete
+- [x] Database indexes are created at startup (`prepareCollections`)
+- [x] README with screenshots, `LICENSE`, `CHANGELOG.md`
+- [ ] Manual checklist (5.5) on two machines: done by hand by the maintainer
+- [ ] Tag `v1.0`: by the maintainer after merging
+
+Only when deploying (deferred, section 7 P7): a fresh `JWT_SECRET` in the deployed environment, `NODE_ENV=production`, HTTPS on, and the manual checklist on the deployed URL.
 
 ---
 
 ## 6. Open questions
 
-- Match length: first to 11, win by 2, cap 15. Keep it?
+- ~~Match length: first to 11, win by 2, cap 15. Keep it?~~ Kept for v1.0, together with the rally limits (6 touches, 12 s held).
 - Rank by total wins (chosen) or by an Elo rating (fairer, a bit more work in M7)?
 - Leaderboard shows every player with at least 1 counted match. Possible later: only players active in the last 90 days.
-- Deploy online at the end, or run locally only?
+- ~~Deploy online at the end, or run locally only?~~ v1.0 is a local / LAN release. Deployment is deferred; the checklist is in section 7 (P7).
 - New private GitHub repo, or an existing one?
 - Password recovery without email: admin reset script + change password (chosen), optional recovery codes later.
 
@@ -990,7 +1002,21 @@ Items noticed in earlier phases that belong to a later one.
 
 ### P7
 
-- Enable Express `trust proxy` before deploying.
-- Fresh `JWT_SECRET`, `NODE_ENV=production`, HTTPS.
-- Atlas network access for the host.
-- Verify that `bcrypt` loads on the host.
+- ~~Enable Express `trust proxy` before deploying.~~ ~~Fresh `JWT_SECRET`, `NODE_ENV=production`, HTTPS.~~ ~~Atlas network access for the host.~~ ~~Verify that `bcrypt` loads on the host.~~ Moved to the deployment checklist below. P7 is done as a local / LAN release (v1.0.0): README, LICENSE, CHANGELOG, metadata and `.env.example`. No game, server or security behaviour changed.
+
+`npm audit` at release (2026-12-07):
+- Production dependencies: 0 vulnerabilities (`npm audit --omit=dev`).
+- Dev dependencies: 3 high, all one advisory ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), `ws` 8.21.3 under `socket.io-client` → `engine.io-client`). It is used only by the tests; the server's own `ws` (8.23.1, under `socket.io`) is not affected.
+- `npm audit fix --force` would downgrade `socket.io-client` to 4.2.0 (breaking), so it was not run. Update `socket.io-client` when a fixed `engine.io-client` is released.
+
+**Deployment deferred.** Checklist for when the game is hosted:
+
+- [ ] `app.set('trust proxy', …)` for the actual proxy setup, so per-IP rate limits (register, login) see the real client IP and not the proxy's
+- [ ] HTTPS, and `NODE_ENV=production`: the login cookie is `Secure` in production, so it needs HTTPS
+- [ ] A fresh `JWT_SECRET` set in the host's environment (never the development one)
+- [ ] MongoDB Atlas network access for the host only, and a database user with `readWrite` on the game database only
+- [ ] Origin check vs the proxy: the proxy must forward the original `Host` header, or the public origin must be listed in `ALLOWED_ORIGINS`
+- [ ] Graceful shutdown on SIGTERM (`server/index.js` already handles it: check that the host sends SIGTERM and waits)
+- [ ] Exactly one server instance: rooms, the queue, presence and rate limits live in memory (no horizontal scaling or multiple workers)
+- [ ] Install with `npm ci --omit=dev`
+- [ ] Check that `bcrypt` (a native module) builds and loads on the host
