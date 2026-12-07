@@ -1,12 +1,15 @@
 // M5: one match room. Owns the phase state machine (workflow.md 3.12), the
 // latest key state per side, timers, and the tick loop that calls physics.
-// The server is authoritative: clients only send key states and `ready`.
+// The server is authoritative: clients only send key states, `ready` and
+// `rematch`. Seats hold userIds, so a player is the same across sockets.
+import { randomUUID } from 'node:crypto';
 import { GAME } from '../core/config.js';
 import { createLoop as defaultCreateLoop } from './loop.js';
 import { step, stepPlayers } from './physics.js';
 import { addPoint, initialState, nextServeSide, scorerFor, serveState, winner } from './rules.js';
 
 export const PHASES = Object.freeze({
+  WAITING_OPPONENT: 'waiting_opponent',
   WAITING_READY: 'waiting_ready',
   COUNTDOWN: 'countdown',
   PLAYING: 'playing',
@@ -27,8 +30,17 @@ export class Room {
     createLoop = defaultCreateLoop,
     timers = { setTimeout, clearTimeout },
     C = GAME,
+    phase = PHASES.WAITING_READY,
+    newMatchId = randomUUID,
+    matchId = newMatchId(),
+    onEnded = () => {},
+    now = Date.now,
   }) {
     this.broadcast = broadcast;
+    this.newMatchId = newMatchId;
+    this.matchId = matchId;
+    this.onEnded = onEnded;
+    this.now = now;
     this.random = random;
     this.timers = timers;
     this.C = C;
@@ -36,6 +48,7 @@ export class Room {
     this.loop = createLoop({ tickMs: 1000 / C.TICK_RATE, onTick: () => this.tick() });
     this.phaseTimer = null;
     this.reset();
+    this.phase = phase;
   }
 
   // Back to a fresh match waiting for both players to be ready. Seats are kept.
@@ -45,10 +58,13 @@ export class Room {
     this.phase = PHASES.WAITING_READY;
     this.score = { left: 0, right: 0 };
     this.readySides = new Set();
+    this.rematchSides = new Set();
     this.inputs = { left: NO_KEYS, right: NO_KEYS };
     this.ack = { left: 0, right: 0 };
     this.state = initialState('left', this.C);
     this.winner = null;
+    this.startedAt = null;
+    this.endedAt = null;
   }
 
   sideOf(id) {
@@ -59,7 +75,19 @@ export class Room {
     return SIDES.filter((side) => this.seats[side] !== null).length;
   }
 
-  // Seats a player: first free seat, left before right. Returns the side or null if full.
+  // Seats both players with random sides (workflow.md 3.4: the client never
+  // chooses). A queue pair starts here; a private room when the second player
+  // joins. Returns false if the room already has players.
+  seatPlayers(idA, idB) {
+    if (this.playerCount > 0 || idA === idB) return false;
+    const aLeft = this.random() < 0.5;
+    this.seats = { left: aLeft ? idA : idB, right: aLeft ? idB : idA };
+    this.phase = PHASES.WAITING_READY;
+    this.broadcastState();
+    return true;
+  }
+
+  // P1 offline room only (removed with it in P3): first free seat, left before right. Returns the side or null if full.
   addPlayer(id) {
     const existing = this.sideOf(id);
     if (existing) return existing;
@@ -70,7 +98,7 @@ export class Room {
     return side;
   }
 
-  // P1 has no `paused` phase (that is P4): anyone leaving resets the match.
+  // P1 offline room only (removed with it in P3). No `paused` phase (that is P4): anyone leaving resets the match.
   // If nothing had started yet, the remaining player stays ready.
   removePlayer(id) {
     const side = this.sideOf(id);
@@ -83,8 +111,8 @@ export class Room {
     this.broadcastState();
   }
 
-  // A seated player may be ready before the opponent arrives; the countdown
-  // starts once both seats are ready.
+  // Only in waiting_ready, so never before the opponent is seated. The
+  // countdown starts once both players are ready.
   ready(id) {
     const side = this.sideOf(id);
     if (!side || this.phase !== PHASES.WAITING_READY) return;
@@ -100,6 +128,18 @@ export class Room {
     this.ack[side] = input.seq;
   }
 
+  // Play again (workflow.md 3.11, 3.12): once both players ask, a new match
+  // with a new matchId and score starts straight away, same sides, no ready step.
+  rematch(id) {
+    const side = this.sideOf(id);
+    if (!side || this.phase !== PHASES.ENDED) return;
+    this.rematchSides.add(side);
+    if (this.rematchSides.size < 2) return;
+    this.matchId = this.newMatchId();
+    this.reset();
+    this.startCountdown();
+  }
+
   startCountdown() {
     const serveSide = this.random() < 0.5 ? 'left' : 'right';
     this.state = initialState(serveSide, this.C);
@@ -109,6 +149,7 @@ export class Room {
     this.loop.start();
     this.setPhaseTimer(() => {
       this.phase = PHASES.PLAYING;
+      this.startedAt ??= this.now();
     }, this.C.COUNTDOWN_MS);
   }
 
@@ -143,10 +184,12 @@ export class Room {
   end(won) {
     this.phase = PHASES.ENDED;
     this.winner = won;
+    this.endedAt = this.now();
     this.loop.stop();
     this.clearPhaseTimer();
     this.broadcastState();
     this.broadcast('match:end', { score: { ...this.score }, winner: won, forfeit: false });
+    this.onEnded(won);
   }
 
   setPhaseTimer(fn, ms) {
