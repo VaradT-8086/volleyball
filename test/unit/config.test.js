@@ -64,3 +64,19 @@ test('game constants match workflow.md section 3.14', () => {
   assert.equal(GAME.POINT_CAP, 15);
   assert.equal(GAME.REJOIN_WINDOW_MS, 30000);
 });
+
+test('SIM_LAG_MS: off by default, parsed in development, forced off in production', () => {
+  assert.equal(loadConfig(validEnv).simLagMs, 0);
+  assert.equal(loadConfig({ ...validEnv, SIM_LAG_MS: '' }).simLagMs, 0);
+  assert.equal(loadConfig({ ...validEnv, SIM_LAG_MS: '150' }).simLagMs, 150);
+  const prod = loadConfig({ ...validEnv, NODE_ENV: 'production', SIM_LAG_MS: '250' });
+  assert.equal(prod.simLagMs, 0);
+  assert.equal(prod.simLagIgnored, true);
+  assert.equal(loadConfig({ ...validEnv, NODE_ENV: 'production' }).simLagIgnored, false);
+});
+
+test('SIM_LAG_MS must be an integer from 0 to 1000', () => {
+  for (const bad of ['-1', '1001', '1.5', 'abc']) {
+    assert.throws(() => loadConfig({ ...validEnv, SIM_LAG_MS: bad }), /SIM_LAG_MS/, bad);
+  }
+});

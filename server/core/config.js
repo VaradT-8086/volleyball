@@ -59,12 +59,22 @@ export function loadConfig(env = process.env) {
     throw new ConfigError('Invalid PORT: must be an integer from 0 to 65535');
   }
 
+  // Lag testing (workflow.md P4): extra delay on every socket message, half
+  // each way. Never applied in production.
+  const lagRaw = env.SIM_LAG_MS === undefined || env.SIM_LAG_MS === '' ? 0 : Number(env.SIM_LAG_MS);
+  if (!Number.isInteger(lagRaw) || lagRaw < 0 || lagRaw > 1000) {
+    throw new ConfigError('Invalid SIM_LAG_MS: must be an integer from 0 to 1000');
+  }
+  const isProduction = nodeEnv === 'production';
+
   return Object.freeze({
     port,
     nodeEnv,
-    isProduction: nodeEnv === 'production',
+    isProduction,
     mongodbUri: env.MONGODB_URI,
     jwtSecret: env.JWT_SECRET,
+    simLagMs: isProduction ? 0 : lagRaw,
+    simLagIgnored: isProduction && lagRaw > 0,
     game: GAME,
   });
 }

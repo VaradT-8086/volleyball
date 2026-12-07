@@ -19,16 +19,29 @@ const emitTo = (target, event, payload) => (payload === undefined ? target.emit(
 
 // `roomOptions` go to every Room (tests: loop, timers, random);
 // `registryOptions` to the registry (tests: timers, now, joinLimiter).
-export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions = {} } = {}) {
+// `lagMs` (SIM_LAG_MS, lag testing) delays every message by half of it each way.
+export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions = {}, lagMs = 0 } = {}) {
+  const pending = new Set();
+  // Runs `fn` after the simulated one-way delay, or now when lag is off.
+  function later(fn) {
+    if (lagMs <= 0) return fn();
+    const timer = setTimeout(() => {
+      pending.delete(timer);
+      fn();
+    }, lagMs / 2);
+    pending.add(timer);
+  }
+  const send = (target, event, payload) => later(() => emitTo(target, event, payload));
+
   const presence = createPresence();
   const profiles = new Map(); // userId -> { username, wins, losses }, kept while away
   const queue = createQueue({ isAlive: (userId) => presence.isLive(userId) });
   const registry = createRoomRegistry({
     C,
-    emitToRoom: (code, event, payload) => emitTo(io.to(channel(code)), event, payload),
+    emitToRoom: (code, event, payload) => send(io.to(channel(code)), event, payload),
     emitToUser: (userId, event, payload) => {
       const socket = presence.get(userId);
-      if (socket) emitTo(socket, event, payload);
+      if (socket) send(socket, event, payload);
     },
     onClose: (code) => io.in(channel(code)).socketsLeave(channel(code)),
     isBusy: (userId) => queue.has(userId),
@@ -47,7 +60,7 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
     const them = entry.members.find((id) => id !== me);
     const opponent = profiles.get(them);
     socket.join(channel(entry.code));
-    socket.emit('match:found', {
+    send(socket, 'match:found', {
       roomCode: entry.code,
       side: entry.room.sideOf(me),
       opponent: { username: opponent?.username ?? '?', wins: opponent?.wins ?? 0, losses: opponent?.losses ?? 0 },
@@ -65,13 +78,13 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
   function rejoin(socket, entry, userId) {
     const { room } = entry;
     if (room.phase === PHASES.WAITING_OPPONENT) {
-      socket.emit('room:created', { roomCode: entry.code });
+      send(socket, 'room:created', { roomCode: entry.code });
       return;
     }
     sendSeat(entry, userId);
-    socket.emit('state', room.snapshot());
+    send(socket, 'state', room.snapshot());
     registry.rejoin(userId); // paused or running: countdown for both, match:resumed
-    if (room.phase === PHASES.ENDED && room.lastResult) socket.emit('match:end', room.lastResult);
+    if (room.phase === PHASES.ENDED && room.lastResult) send(socket, 'match:end', room.lastResult);
   }
 
   // Deliberate leave (leave event, Log out): out of the queue, and a match in
@@ -100,25 +113,27 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
     // Registers a handler that runs only for the user's live socket and only
     // for a payload of the exact shape; anything else is `invalid_message`.
     function on(event, isValid, handler) {
-      socket.on(event, (payload, ...extra) => {
-        if (!presence.isCurrent(userId, socket.id)) return;
-        if (extra.length > 0 || !isValid(payload)) {
-          socket.emit('error', { code: 'invalid_message' });
-          return;
-        }
-        try {
-          handler(payload);
-        } catch (err) {
-          logger.error(`gateway: ${event} failed: ${err.message}`);
-        }
-      });
+      socket.on(event, (payload, ...extra) =>
+        later(() => {
+          if (!presence.isCurrent(userId, socket.id)) return;
+          if (extra.length > 0 || !isValid(payload)) {
+            send(socket, 'error', { code: 'invalid_message' });
+            return;
+          }
+          try {
+            handler(payload);
+          } catch (err) {
+            logger.error(`gateway: ${event} failed: ${err.message}`);
+          }
+        }),
+      );
     }
 
     const roomOf = () => registry.roomOf(userId)?.room ?? null;
 
     on('queue:join', isEmptyPayload, () => {
       if (isBusy(userId)) {
-        socket.emit('error', { code: 'already_busy' });
+        send(socket, 'error', { code: 'already_busy' });
         return;
       }
       queue.join(userId);
@@ -131,15 +146,15 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
 
     on('room:create', isEmptyPayload, () => {
       if (isBusy(userId)) {
-        socket.emit('error', { code: 'already_busy' });
+        send(socket, 'error', { code: 'already_busy' });
         return;
       }
-      socket.emit('room:created', { roomCode: registry.createPrivate(userId).code });
+      send(socket, 'room:created', { roomCode: registry.createPrivate(userId).code });
     });
 
     on('room:join', isValidRoomJoin, ({ roomCode }) => {
       const result = registry.join(userId, roomCode);
-      if (result.error) socket.emit('error', { code: result.error });
+      if (result.error) send(socket, 'error', { code: result.error });
       else matchFound(result.entry);
     });
 
@@ -148,7 +163,7 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
     on('input', isValidInput, (msg) => roomOf()?.setInput(userId, msg));
     on('rematch', isEmptyPayload, () => registry.rematch(userId));
     on('leave', isEmptyPayload, () => leave(userId));
-    on('ping_check', isValidPing, ({ id }) => socket.emit('pong_check', { id }));
+    on('ping_check', isValidPing, ({ id }) => send(socket, 'pong_check', { id }));
 
     socket.on('disconnect', () => {
       // A replaced socket was already handled when its successor connected.
@@ -165,6 +180,8 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
     registry,
     leave,
     dispose() {
+      for (const timer of pending) clearTimeout(timer);
+      pending.clear();
       registry.dispose();
     },
   };
