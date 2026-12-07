@@ -81,7 +81,7 @@ Delivers: `GET /health` returns `{ ok: true, db: "up" }`.
 
 ### M2. Accounts and auth
 
-Purpose: register, log in, log out, and identify the user on every request and socket.
+Purpose: register, log in, log out, change or reset a password, delete an account, and identify the user on every request and socket.
 
 Files:
 
@@ -93,6 +93,8 @@ Files:
 - `server/auth/requireAuth.js`: Express middleware that reads the cookie and sets `req.user`
 - `server/auth/validators.js`: username and password rules
 - `server/auth/rateLimit.js`: small in-memory fixed-window limiter for the register and login limits (no extra dependency)
+- `scripts/resetPassword.js`: `npm run reset-password <username>` admin script (P5.5)
+- `scripts/cleanupAccounts.js`: `npm run cleanup-accounts` admin script (P5.5)
 
 Rules:
 
@@ -101,7 +103,13 @@ Rules:
 - Token in an `httpOnly`, `SameSite=Strict` cookie named `token` (`Secure` in production). JavaScript in the page cannot read it.
 - Login errors are always "Invalid username or password", so attackers cannot tell which part was wrong.
 - Rate limits: register 5 per hour per IP; login 10 per 15 minutes per IP and 5 failed attempts per 15 minutes per username.
-- Auth POSTs must be `Content-Type: application/json`; anything else gets `415 { error: "unsupported_media_type" }`.
+- Auth POSTs and DELETEs must be `Content-Type: application/json`; anything else gets `415 { error: "unsupported_media_type" }`.
+- Sessions: the JWT carries the user's `tokenVersion` (`ver`). A token whose version differs from the user's is rejected (`401`, or `unauthorized` on a socket). Changing or resetting a password increments the version, so every other session ends.
+- Change password: current + new password (the new one follows the rules and must differ), 5 attempts per 15 minutes per user. The session that changed it gets a fresh cookie; all of the user's sockets are closed, and a match in progress on another device is a forfeit, as with logout.
+- Forced change: after an admin reset (`mustChangePassword`), the session can only call change-password, logout and `/me` (anything else that needs a login is `403 password_change_required`), and sockets are refused with `password_change_required`.
+- Delete account: password required, 5 attempts per 15 minutes per user. Leaves the queue, forfeits a match in progress (saved before the user is deleted), closes the sockets, deletes the user and clears the cookie. Saved matches keep the username they stored; the username is free again.
+- Admin scripts (`scripts/`): each exports a function that takes options (tested) and has a thin command-line wrapper. They never print password hashes.
+- No security questions, no email.
 
 ### M3. Socket gateway and security
 
@@ -408,6 +416,12 @@ On every page load the client calls `GET /api/auth/me`. `200` goes to the menu; 
 
 Log out: `POST /api/auth/logout` clears the cookie and closes the user's socket.
 
+Change password (P5.5): the profile screen's form sends `POST /api/auth/change-password { currentPassword, newPassword }`. The client closes its own socket first. The server checks the rate limit, the current password (`401 invalid_credentials` if wrong), the rules and that the new one differs (`400 password_unchanged`), saves the new hash, clears `mustChangePassword` and increments `tokenVersion`, sets a fresh cookie, leaves the queue, forfeits a match in progress, and closes every socket of the user. Other devices end up on the login screen.
+
+Admin reset (P5.5): `npm run reset-password <username>` sets a random temporary password (16 characters), sets `mustChangePassword` and increments `tokenVersion`, and prints the temporary password once. Logging in with it returns `mustChangePassword: true`, and the client shows only a "Choose a new password" screen until it is changed. Known limit: the script runs in its own process, so a socket already open in the running server stays open until it drops; HTTP requests and reconnects fail at once.
+
+Delete account (P5.5): `DELETE /api/auth/account { password }` from the player's own profile, after a confirm dialog. The server forfeits a match in progress and waits for that result to be saved, closes the sockets, deletes the user, clears the leaderboard cache and the cookie, and returns `204`.
+
 ### 3.3 Socket connection
 
 1. After login the client opens Socket.IO on the same origin; the browser sends the `token` cookie automatically.
@@ -599,7 +613,7 @@ Every handler checks `room.phase` first and ignores events that phase does not a
 | `ping_check` / `pong_check` | both | `id` | any time |
 | `error` | S→C | `code` | any time |
 
-Error codes: `unauthorized`, `logged_in_elsewhere`, `already_busy`, `bad_code`, `room_full`, `rate_limited`, `invalid_message`.
+Error codes: `unauthorized`, `logged_in_elsewhere`, `already_busy`, `bad_code`, `room_full`, `rate_limited`, `invalid_message`. A socket of a session that must change its password is refused at connect with `password_change_required` (P5.5).
 
 ### 3.14 Tunable constants
 
@@ -644,6 +658,8 @@ Starting values in `server/core/config.js`, tuned during P1 playtesting.
 | `stats.wins` / `stats.losses` | number | default 0 |
 | `stats.matchesPlayed` | number | default 0 |
 | `stats.pointsFor` / `stats.pointsAgainst` | number | default 0 |
+| `tokenVersion` | number | default 0; in the JWT as `ver`; incremented when the password changes or is reset |
+| `mustChangePassword` | boolean | default false; set by the admin reset, cleared by a password change |
 | `createdAt` / `lastLoginAt` | Date | |
 
 Indexes: `{ usernameLower: 1 }` unique; `{ "stats.wins": -1, "stats.matchesPlayed": 1 }` for the leaderboard.
@@ -674,9 +690,11 @@ Matches with no points played are not saved.
 | Method and path | Login needed | Returns |
 | --- | --- | --- |
 | `POST /api/auth/register` | no | `201 { username }`, sets cookie |
-| `POST /api/auth/login` | no | `200 { username, stats }`, sets cookie |
+| `POST /api/auth/login` | no | `200 { username, stats, mustChangePassword }`, sets cookie |
 | `POST /api/auth/logout` | yes | `204`, clears cookie |
-| `GET /api/auth/me` | yes | `{ username, stats, rank }` (`rank` is `null` until the player has a counted match) |
+| `GET /api/auth/me` | yes | `{ username, stats, mustChangePassword, rank }` (`rank` is `null` until the player has a counted match) |
+| `POST /api/auth/change-password` | yes | body `{ currentPassword, newPassword }`; `200 { username, stats, mustChangePassword: false }`, sets a fresh cookie; `400 password_unchanged` if the same |
+| `DELETE /api/auth/account` | yes | body `{ password }`; `204`, clears cookie |
 | `GET /api/leaderboard?page=1&limit=20` | no | `{ page, total, players: [{ rank, username, wins, losses, matchesPlayed, winRate }] }`, `limit` at most 50; `winRate` from 0 to 1 |
 | `GET /api/users/:username` | no | public profile: `{ username, stats, rank, joinedAt }` |
 | `GET /api/users/:username/matches?limit=10` | no | `{ matches }`: that user's recent matches, newest first |
@@ -685,7 +703,7 @@ Matches with no points played are not saved.
 Leaderboard: players with at least one counted match, ordered by wins, then win rate, then fewer matches; equal players share a rank. `page` is an integer from 1 to 10000 and `limit` from 1 to 50, else `400 invalid_input`. An unknown or invalid username is `404 not_found`. A match in a list is `{ matchId, type, endedAt, durationMs, forfeit, reason, counted, winner, players: [{ username, side, score }] }` (`winner` is a username; user ids are never sent). Only the server's match-end path writes stats; these endpoints are read-only.
 | `GET /health` | no | `{ ok, db }` |
 
-All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `404`, `409` (username taken), `413` (request body over 10 KB), `415` (auth POST that is not JSON), `429` (rate limited), `500`.
+All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `403` (`password_change_required`), `404`, `409` (username taken), `413` (request body over 10 KB), `415` (auth POST or DELETE that is not JSON), `429` (rate limited), `500`.
 
 ---
 
@@ -713,7 +731,7 @@ npm run dev        # http://localhost:3000
 
 Generate a secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
-npm scripts: `dev` (auto-reload), `start`, `test`, `test:unit`, `test:integration`, `lint`.
+npm scripts: `dev` (auto-reload), `start`, `test`, `test:unit`, `test:integration`, `lint`, and the admin scripts `reset-password <username>` and `cleanup-accounts` (dry run; `npm run cleanup-accounts -- --apply`, `-- --days N`). The admin scripts read `.env` and connect to its `MONGODB_URI`.
 
 ### 5.2 Repository layout
 
@@ -738,6 +756,7 @@ volleyball/
 │       ├── game/      # render, input
 │       ├── net/       # socket, interpolation, ping
 │       └── shared/    # constants
+├── scripts/           # M2 admin scripts: resetPassword, cleanupAccounts
 ├── test/
 │   ├── unit/          # physics, rules, validators, roomCodes, rateLimiter, queue
 │   ├── integration/   # auth, matchmaking, rejoin, stats, leaderboard
@@ -851,11 +870,13 @@ Items noticed in earlier phases that belong to a later one.
 
 ### P5.5 Account recovery and cleanup
 
-- Change password while logged in: current + new password, rate limited, invalidates other sessions.
-- `npm run reset-password <username>` admin script: sets a temporary password and forces a change at next login.
-- `npm run cleanup-accounts` admin script: deletes accounts with 0 matches and no login for 90 days; dry-run by default.
-- Optional "Delete account" for players (password required).
-- No security questions.
+- ~~Change password while logged in: current + new password, rate limited, invalidates other sessions.~~ Done in P5.5 (`tokenVersion` in the JWT).
+- ~~`npm run reset-password <username>` admin script: sets a temporary password and forces a change at next login.~~ Done in P5.5.
+- ~~`npm run cleanup-accounts` admin script: deletes accounts with 0 matches and no login for 90 days; dry-run by default.~~ Done in P5.5: also skips anyone in a saved match; `--apply`, `--days N`.
+- ~~Optional "Delete account" for players (password required).~~ Done in P5.5.
+- ~~No security questions.~~ Kept: none, and no email.
+- Known limit: `reset-password` cannot close a socket already open in the running server (separate process); it stays until it drops. HTTP requests and reconnects are refused at once.
+- Tokens issued before P5.5 have no `ver` and are rejected: everyone logs in once after the upgrade.
 
 ### P6
 
