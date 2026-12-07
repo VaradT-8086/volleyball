@@ -790,3 +790,40 @@ Definition of done for any task:
 - Rank by total wins (simple) or by an Elo rating (fairer, a bit more work in M7)?
 - Deploy online at the end, or run locally only?
 - New private GitHub repo, or an existing one?
+
+---
+
+## 7. Deferred items by phase
+
+Items noticed in earlier phases that belong to a later one.
+
+### P3
+
+- Delete `server/game/offlineRoom.js` and the P1-only `hello` event (replaced by the gateway and `match:found`).
+- Move `isValidInput` to `gateway/schemas.js`.
+- Random sides.
+- Presence: one socket per user (`logged_in_elsewhere`), deferred from P2.
+- Keep the ready-before-opponent rule.
+
+### P4
+
+- Replace the P1/P2 room reset on leave with the `paused` phase, the 30-second rejoin window and forfeit.
+- A deliberate leave (Log out, or Esc → Leave match) forfeits immediately instead of waiting 30 seconds. Only accidental disconnects (closed tab, lost connection) get the pause and rejoin window.
+- Show "Opponent left" to the remaining player.
+
+### P5
+
+- Fill `rank` in `GET /api/auth/me` (currently `null`).
+- Decide ranking by wins or by Elo.
+
+### P6
+
+- Optional `Origin` check on the Socket.IO handshake.
+- Note the per-username lockout tradeoff: anyone can lock a username for 15 minutes by sending wrong passwords.
+
+### P7
+
+- Enable Express `trust proxy` before deploying.
+- Fresh `JWT_SECRET`, `NODE_ENV=production`, HTTPS.
+- Atlas network access for the host.
+- Verify that `bcrypt` loads on the host.
