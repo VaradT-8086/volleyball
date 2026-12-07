@@ -11,6 +11,8 @@ import { signToken } from '../../server/auth/token.js';
 
 // Full stack (REST + Socket.IO) on an in-memory MongoDB, never Atlas.
 const SECRET = 'test-secret-'.padEnd(64, 'x');
+// No database here: results are not saved, so match:end has no stats.
+const noSave = async () => null;
 const PASSWORD = 'correct horse';
 
 describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => {
@@ -26,7 +28,7 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
     await connectDb(mongod.getUri(), { retries: 1 });
     await User.init();
     let server;
-    ({ app, server, io, gateway } = createServer({ jwtSecret: SECRET, isProduction: false, game: GAME }));
+    ({ app, server, io, gateway } = createServer({ jwtSecret: SECRET, isProduction: false, game: GAME }, { recordResult: noSave }));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
   });
@@ -144,7 +146,7 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
       .set('Cookie', cookieA)
       .send({});
     assert.equal(res.status, 204);
-    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'left' });
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'left', counted: false, yourStats: null });
     assert.equal(paused, false);
   });
 });

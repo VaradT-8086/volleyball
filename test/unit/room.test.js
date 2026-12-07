@@ -182,7 +182,7 @@ describe('Room', () => {
     assert.equal(p.room.state.ball.x, spawnX('left'), 'left lost the point, so left serves');
   });
 
-  test('11-9 ends the match with match:end and stops the loop', () => {
+  test('11-9 ends the match and stops the loop; the room itself sends no match:end', () => {
     const p = playing();
     p.room.score = { left: 10, right: 9 };
     dropBallOn(p.room, 'right');
@@ -190,8 +190,9 @@ describe('Room', () => {
     assert.equal(p.room.phase, PHASES.ENDED);
     assert.equal(p.loop().running, false);
     assert.equal(p.timers.pending.length, 0);
-    assert.deepEqual(p.last('match:end'), { score: { left: 11, right: 9 }, winner: 'left', forfeit: false });
+    assert.deepEqual(p.room.lastResult, { score: { left: 11, right: 9 }, winner: 'left', forfeit: false });
     assert.equal(p.last('state').phase, PHASES.ENDED);
+    assert.equal(p.last('match:end'), undefined, 'the gateway sends it after the save');
   });
 
   test('10-10 then a point is 11-10 and play goes on', () => {
@@ -273,13 +274,25 @@ describe('Room (P3: matchmaking, sides, ready, rematch)', () => {
     assert.equal(ctx.room.phase, PHASES.WAITING_READY);
   });
 
-  test('records startedAt when play begins and endedAt at the end; onEnded is called', () => {
+  test('records startedAt when play begins and endedAt at the end; onEnded gets the summary', () => {
     let t = 1000;
     const endedWith = [];
-    const ctx = ended({ now: () => (t += 10), onEnded: (w) => endedWith.push(w) });
+    const ctx = ended({ now: () => (t += 10), onEnded: (summary) => endedWith.push(summary) });
     assert.equal(typeof ctx.room.startedAt, 'number');
     assert.ok(ctx.room.endedAt > ctx.room.startedAt);
-    assert.deepEqual(endedWith, ['left']);
+    assert.equal(endedWith.length, 1);
+    const [summary] = endedWith;
+    assert.deepEqual(summary, {
+      matchId: ctx.room.matchId,
+      score: { ...ctx.room.score },
+      winner: 'left',
+      forfeit: false,
+      seats: { ...ctx.room.seats },
+      startedAt: ctx.room.startedAt,
+      endedAt: ctx.room.endedAt,
+    });
+    summary.score.left = 99;
+    assert.notEqual(ctx.room.score.left, 99, 'the summary is a copy');
   });
 
   test('rematch: one player is not enough; both start the countdown straight away', () => {
@@ -397,8 +410,7 @@ describe('Room (P4: pause, rejoin, forfeit)', () => {
     p.room.disconnect('b');
     p.timers.fireAll();
     assert.equal(p.room.phase, PHASES.ENDED);
-    assert.deepEqual(p.last('match:end'), { score: { left: 5, right: 7 }, winner: 'left', forfeit: true, reason: 'timeout' });
-    assert.deepEqual(p.room.lastResult, p.last('match:end'));
+    assert.deepEqual(p.room.lastResult, { score: { left: 5, right: 7 }, winner: 'left', forfeit: true, reason: 'timeout' });
     assert.equal(p.room.rejoin('b'), false, 'too late');
   });
 
@@ -421,7 +433,7 @@ describe('Room (P4: pause, rejoin, forfeit)', () => {
 
     p.timers.fireAll();
     assert.equal(p.room.phase, PHASES.ENDED);
-    assert.equal(p.last('match:end').winner, 'right', 'a left first, so a loses');
+    assert.equal(p.room.lastResult.winner, 'right', 'a left first, so a loses');
 
     const q = live();
     q.room.disconnect('a');
@@ -441,23 +453,23 @@ describe('Room (P4: pause, rejoin, forfeit)', () => {
     c.room.ready('a');
     c.room.ready('b');
     assert.equal(c.room.forfeit('a'), true);
-    assert.deepEqual(c.last('match:end'), { score: { left: 0, right: 0 }, winner: 'right', forfeit: true, reason: 'left' });
+    assert.deepEqual(c.room.lastResult, { score: { left: 0, right: 0 }, winner: 'right', forfeit: true, reason: 'left' });
 
     const p = live();
     p.room.forfeit('b');
-    assert.equal(p.last('match:end').winner, 'left');
+    assert.equal(p.room.lastResult.winner, 'left');
 
     const q = live();
     dropBallOn(q.room, 'left');
     q.loop().tick();
     q.room.forfeit('a');
-    assert.deepEqual(q.last('match:end'), { score: { left: 0, right: 1 }, winner: 'right', forfeit: true, reason: 'left' });
+    assert.deepEqual(q.room.lastResult, { score: { left: 0, right: 1 }, winner: 'right', forfeit: true, reason: 'left' });
     assert.equal(q.timers.pending.length, 0, 'no serve timer left');
 
     const r = live();
     r.room.disconnect('a');
     r.room.forfeit('b'); // b leaves on purpose while a is away
-    assert.equal(r.last('match:end').winner, 'left');
+    assert.equal(r.room.lastResult.winner, 'left');
     assert.equal(r.timers.pending.length, 0);
   });
 
@@ -475,23 +487,23 @@ describe('Room (P4: pause, rejoin, forfeit)', () => {
     assert.equal(p.room.phase, PHASES.ENDED);
     assert.equal(p.room.disconnect('a'), false);
     assert.equal(p.room.forfeit('a'), false);
-    assert.equal(p.last('match:end').forfeit, false);
+    assert.equal(p.room.lastResult.forfeit, false);
   });
 
-  test('match:end says why a forfeit happened; a normal end has no reason', () => {
+  test('the result says why a forfeit happened; a normal end has no reason', () => {
     const p = live();
     p.room.forfeit('a');
-    assert.equal(p.last('match:end').reason, 'left');
+    assert.equal(p.room.lastResult.reason, 'left');
     const q = live();
     q.room.disconnect('b');
     q.timers.fireAll();
-    assert.equal(q.last('match:end').reason, 'timeout');
+    assert.equal(q.room.lastResult.reason, 'timeout');
     assert.equal(q.room.lastResult.reason, 'timeout', 'kept for rejoin');
     const r = live();
     r.room.score = { left: 10, right: 0 };
     dropBallOn(r.room, 'right');
     r.loop().tick();
-    assert.equal('reason' in r.last('match:end'), false);
+    assert.equal('reason' in r.room.lastResult, false);
   });
 
   test('no rematch after a forfeit', () => {

@@ -19,6 +19,9 @@ export function createRoomRegistry({
   isBusy = () => false, // e.g. queued; the registry knows rooms itself
   isConnected = () => true, // the user has a live socket
   createRoom = (opts) => new Room(opts),
+  // A room reached `ended`: (entry, summary). The gateway saves the result
+  // and sends match:end. Called before the idle timer starts.
+  onMatchEnded = () => {},
   timers = { setTimeout, clearTimeout },
   now = Date.now,
   C = GAME,
@@ -67,7 +70,8 @@ export function createRoomRegistry({
       C,
       phase,
       broadcast: (event, payload) => emitToRoom(code, event, payload),
-      onEnded: () => {
+      onEnded: (summary) => {
+        onMatchEnded(entry, summary);
         startIdle(entry, ENDED_IDLE_MS);
         closeIfNobodyHere(entry);
       },

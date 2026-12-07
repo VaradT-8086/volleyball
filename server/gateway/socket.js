@@ -3,7 +3,8 @@
 // Each event is shape-checked, then checked against the user's server-side
 // state before it reaches matchmaking or a room. Side, room and user always
 // come from the server's records, never from a message.
-import { GAME } from '../core/config.js';
+import { GAME, STATS } from '../core/config.js';
+import { redact } from '../core/db.js';
 import { logger } from '../core/logger.js';
 import { PHASES, Room } from '../game/Room.js';
 import { createQueue } from '../matchmaking/queue.js';
@@ -12,6 +13,7 @@ import { createPresence } from './presence.js';
 import { isEmptyPayload, isValidInput, isValidPing, isValidRoomJoin } from './schemas.js';
 
 const channel = (code) => `room:${code}`;
+const SIDES = ['left', 'right'];
 
 // Socket.IO sends `null` for an explicit undefined; events with no payload
 // (match:resumed) are sent with no argument at all.
@@ -20,8 +22,24 @@ const emitTo = (target, event, payload) => (payload === undefined ? target.emit(
 // `roomOptions` go to every Room (tests: loop, timers, random);
 // `registryOptions` to the registry (tests: timers, now, joinLimiter).
 // `lagMs` (SIM_LAG_MS, lag testing) delays every message by half of it each way.
-export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions = {}, lagMs = 0 } = {}) {
+// `recordResult(match)` saves a finished match and resolves to
+// { counted, stats: { [userId]: yourStats } } (server/index.js wires
+// stats.service); without it match:end has `yourStats: null`.
+// `recordTimeoutMs`: match:end waits at most this long for the save.
+export function attachGateway(
+  io,
+  {
+    C = GAME,
+    roomOptions = {},
+    registryOptions = {},
+    lagMs = 0,
+    recordResult = async () => null,
+    recordTimeoutMs = STATS.RECORD_TIMEOUT_MS,
+  } = {},
+) {
   const pending = new Set();
+  const records = new Set(); // saves still running (flush() waits for them)
+  const recordTimers = new Set();
   // Runs `fn` after the simulated one-way delay, or now when lag is off.
   function later(fn) {
     if (lagMs <= 0) return fn();
@@ -47,6 +65,7 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
     isBusy: (userId) => queue.has(userId),
     isConnected: (userId) => presence.isLive(userId),
     createRoom: (opts) => new Room({ ...opts, ...roomOptions }),
+    onMatchEnded: (entry, summary) => matchEnded(entry, summary),
     ...registryOptions,
   });
 
@@ -84,7 +103,96 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
     sendSeat(entry, userId);
     send(socket, 'state', room.snapshot());
     registry.rejoin(userId); // paused or running: countdown for both, match:resumed
-    if (room.phase === PHASES.ENDED && room.lastResult) send(socket, 'match:end', room.lastResult);
+    // An ended room: this player's result, once saved (or timed out). While the
+    // save is still running, matchEnded sends it when it is done.
+    const result = room.phase === PHASES.ENDED ? entry.endResult?.payloads.get(userId) : null;
+    if (result) send(socket, 'match:end', result);
+  }
+
+  // Saved stats are the database's values: keep the cached profiles (shown to
+  // the opponent in match:found) in step with them.
+  function refreshProfiles(stats) {
+    for (const [userId, s] of Object.entries(stats ?? {})) {
+      const profile = profiles.get(userId);
+      if (profile) profiles.set(userId, { ...profile, wins: s.wins, losses: s.losses });
+    }
+  }
+
+  // A room reached `ended` (workflow.md 3.11). Save the result, then send
+  // each player still in the room match:end with their own stats. If the save
+  // fails or takes longer than `recordTimeoutMs`, match:end goes out at once
+  // with `yourStats: null`; a late save still refreshes the profiles and the
+  // payload a rejoin gets, but match:end is never sent twice.
+  function matchEnded(entry, summary) {
+    const { matchId, score, winner, forfeit, reason, seats, startedAt, endedAt } = summary;
+    const match = {
+      matchId,
+      roomCode: entry.code,
+      type: entry.type,
+      players: SIDES.map((side) => ({
+        userId: seats[side],
+        username: profiles.get(seats[side])?.username ?? '?',
+        side,
+        score: score[side],
+      })),
+      winner,
+      forfeit,
+      ...(forfeit && { reason }),
+      startedAt,
+      endedAt,
+    };
+    const base = { score, winner, forfeit, ...(forfeit && { reason }) };
+    const token = {}; // this match's results; a rematch makes a new one
+    entry.endResult = { token, payloads: new Map() };
+    let sent = false;
+
+    function store(result) {
+      if (entry.endResult?.token !== token) return; // a rematch has started since
+      for (const side of SIDES) {
+        const id = seats[side];
+        const yourStats = result?.stats?.[id] ?? null;
+        entry.endResult.payloads.set(id, { ...base, counted: Boolean(result?.counted && yourStats), yourStats });
+      }
+    }
+
+    function deliver(result) {
+      if (sent) return;
+      sent = true;
+      store(result);
+      for (const id of Object.values(seats)) {
+        const payload = entry.endResult?.token === token ? entry.endResult.payloads.get(id) : null;
+        const socket = presence.get(id);
+        if (payload && socket && registry.roomOf(id) === entry) send(socket, 'match:end', payload);
+      }
+    }
+
+    const timer = setTimeout(() => {
+      recordTimers.delete(timer);
+      if (sent) return;
+      logger.warn(`stats: match ${matchId} not saved after ${recordTimeoutMs} ms; match:end sent without stats`);
+      deliver(null);
+    }, recordTimeoutMs);
+    recordTimers.add(timer);
+
+    const record = Promise.resolve()
+      .then(() => recordResult(match))
+      .then(
+        (result) => {
+          refreshProfiles(result?.stats);
+          if (sent) store(result);
+          else deliver(result);
+        },
+        (err) => {
+          logger.error(`stats: saving match ${matchId} failed: ${redact(err?.message)}`);
+          deliver(null);
+        },
+      )
+      .finally(() => {
+        clearTimeout(timer);
+        recordTimers.delete(timer);
+        records.delete(record);
+      });
+    records.add(record);
   }
 
   // Deliberate leave (leave event, Log out): out of the queue, and a match in
@@ -179,9 +287,15 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
     queue,
     registry,
     leave,
+    // Waits for every match save still running (server shutdown, tests).
+    async flush() {
+      await Promise.allSettled([...records]);
+    },
     dispose() {
       for (const timer of pending) clearTimeout(timer);
       pending.clear();
+      for (const timer of recordTimers) clearTimeout(timer);
+      recordTimers.clear();
       registry.dispose();
     },
   };

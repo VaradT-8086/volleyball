@@ -15,7 +15,8 @@ export function createSocketAuth({ jwtSecret, loadUser = getUserById }) {
       if (!claims) return next(new Error('unauthorized'));
       const user = await loadUser(claims.id);
       if (!user) return next(new Error('unauthorized'));
-      // wins/losses are shown to the opponent in match:found (as of connect).
+      // wins/losses are shown to the opponent in match:found. Loaded from the
+      // database here; the gateway refreshes them after every saved match.
       socket.data.user = {
         id: String(user._id),
         username: user.username,

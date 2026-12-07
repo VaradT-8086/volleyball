@@ -43,11 +43,13 @@ function setup({ queued = new Set(), codes, offline = new Set() } = {}) {
   const toUser = [];
   const toRoom = [];
   const closed = [];
+  const ended = [];
   let i = 0;
   const registry = createRoomRegistry({
     emitToUser: (userId, event, payload) => toUser.push({ userId, event, payload }),
     emitToRoom: (code, event, payload) => toRoom.push({ code, event, payload }),
     onClose: (code, members) => closed.push({ code, members }),
+    onMatchEnded: (entry, summary) => ended.push({ entry, summary }),
     isBusy: (userId) => queued.has(userId),
     isConnected: (userId) => !offline.has(userId),
     createRoom: (opts) => new Room({ ...opts, random: () => 0.1, createLoop: stubLoop, timers: noTimers }),
@@ -55,7 +57,7 @@ function setup({ queued = new Set(), codes, offline = new Set() } = {}) {
     now: clock.now,
     ...(codes && { genCode: () => codes[i++] }),
   });
-  return { registry, clock, toUser, toRoom, closed, offline };
+  return { registry, clock, toUser, toRoom, closed, ended, offline };
 }
 
 describe('roomRegistry', () => {
@@ -254,8 +256,15 @@ describe('roomRegistry (P4: pause, rejoin, forfeit)', () => {
     const c = inMatch();
     assert.equal(c.registry.leave('alice'), true);
     assert.equal(c.room.phase, PHASES.ENDED);
-    const end = c.toRoom.find((m) => m.event === 'match:end').payload;
-    assert.deepEqual(end, { score: { left: 0, right: 0 }, winner: 'right', forfeit: true, reason: 'left' });
+    assert.equal(c.ended.length, 1, 'onMatchEnded once');
+    const { entry, summary } = c.ended[0];
+    assert.equal(entry, c.entry);
+    assert.equal(summary.matchId, c.room.matchId);
+    assert.deepEqual(summary.seats, c.room.seats);
+    assert.deepEqual(
+      { score: summary.score, winner: summary.winner, forfeit: summary.forfeit, reason: summary.reason },
+      { score: { left: 0, right: 0 }, winner: 'right', forfeit: true, reason: 'left' },
+    );
     assert.equal(c.registry.roomOf('alice'), null, 'alice can queue again');
     assert.equal(c.registry.roomOf('bob'), c.entry, 'bob sees the result');
     assert.deepEqual(c.toUser, [], 'no room:closed for bob');

@@ -14,6 +14,7 @@ import { applySecurity } from './core/security.js';
 import { createAuthRouter } from './auth/auth.routes.js';
 import { createSocketAuth, disconnectUserSockets } from './gateway/authMiddleware.js';
 import { attachGateway } from './gateway/socket.js';
+import { recordMatch } from './stats/stats.service.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
@@ -35,9 +36,19 @@ export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
   return app;
 }
 
+// Saves a finished match (M7) and gives each player's new stats for match:end.
+export async function saveResult(match) {
+  const { counted, stats } = await recordMatch(match);
+  return { counted, stats };
+}
+
 // App, HTTP server and Socket.IO wired together, not yet listening.
-// `loadUser`, `roomOptions` and `registryOptions` are for tests.
-export function createServer(config, { loadUser, roomOptions, registryOptions } = {}) {
+// `loadUser`, `roomOptions`, `registryOptions`, `recordResult` and
+// `recordTimeoutMs` are for tests; by default results are saved to MongoDB.
+export function createServer(
+  config,
+  { loadUser, roomOptions, registryOptions, recordResult = saveResult, recordTimeoutMs } = {},
+) {
   let io = null;
   let gateway = null;
   const app = createApp({
@@ -54,7 +65,14 @@ export function createServer(config, { loadUser, roomOptions, registryOptions } 
   io = new Server(server, { maxHttpBufferSize: 1024 });
   io.engine.use(cookieParser());
   io.use(createSocketAuth({ jwtSecret: config.jwtSecret, ...(loadUser && { loadUser }) }));
-  gateway = attachGateway(io, { C: config.game, roomOptions, registryOptions, lagMs: config.simLagMs ?? 0 });
+  gateway = attachGateway(io, {
+    C: config.game,
+    roomOptions,
+    registryOptions,
+    lagMs: config.simLagMs ?? 0,
+    recordResult,
+    ...(recordTimeoutMs !== undefined && { recordTimeoutMs }),
+  });
   return { app, server, io, gateway };
 }
 
@@ -77,6 +95,7 @@ export async function start() {
     try {
       gateway.dispose();
       await io.close(); // also closes the HTTP server
+      await gateway.flush(); // let match saves still running finish
       await disconnectDb();
       process.exit(0);
     } catch (err) {
