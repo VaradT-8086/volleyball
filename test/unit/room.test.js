@@ -137,6 +137,21 @@ describe('Room', () => {
     assert.equal(s.phase, PHASES.PLAYING);
   });
 
+  test('state messages are compact: numbers rounded to 1 decimal place', () => {
+    const p = playing();
+    p.room.state = {
+      ...p.room.state,
+      ball: { x: 400.123, y: 120.456, vx: 3.25, vy: -0.04 },
+      left: { ...p.room.state.left, x: 200.06, vy: -12.999 },
+    };
+    const s = p.room.snapshot();
+    assert.deepEqual(s.ball, { x: 400.1, y: 120.5, vx: 3.3, vy: 0 });
+    assert.equal(Object.is(s.ball.vy, -0), false, 'no -0');
+    assert.equal(s.left.x, 200.1);
+    assert.equal(s.left.vy, -13);
+    assert.equal(p.room.state.ball.x, 400.123, 'the simulation keeps full precision');
+  });
+
   test('a message can never set positions or the score', () => {
     const p = playing();
     const before = p.room.snapshot();

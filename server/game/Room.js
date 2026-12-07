@@ -21,7 +21,10 @@ const INPUT_PHASES = new Set([PHASES.COUNTDOWN, PHASES.PLAYING, PHASES.POINT_PAU
 const NO_KEYS = Object.freeze({ left: false, right: false, jump: false });
 const SIDES = ['left', 'right'];
 
-const body = ({ x, y, vx, vy }) => ({ x, y, vx, vy });
+// Compact state messages: every number rounded to 1 decimal place (M6).
+// Rounding only touches what is sent; the simulation keeps full precision.
+export const round1 = (n) => Math.round(n * 10) / 10 || 0; // `|| 0` turns -0 into 0
+const body = ({ x, y, vx, vy }) => ({ x: round1(x), y: round1(y), vx: round1(vx), vy: round1(vy) });
 
 export class Room {
   constructor({
