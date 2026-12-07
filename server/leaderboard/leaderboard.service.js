@@ -8,7 +8,6 @@ import { Match } from '../stats/match.model.js';
 
 const RANKED = { 'stats.matchesPlayed': { $gte: 1 } };
 const WIN_RATE = { $divide: ['$stats.wins', '$stats.matchesPlayed'] };
-const ORDER = { 'stats.wins': -1, winRate: -1, 'stats.matchesPlayed': 1 };
 const MAX_CACHED_PAGES = 200;
 
 const round3 = (n) => Math.round(n * 1000) / 1000;
@@ -49,10 +48,34 @@ export function createLeaderboard({ now = Date.now, cacheMs = STATS.LEADERBOARD_
     const key = `${page}:${limit}`;
     const hit = cached(key);
     if (hit) return hit;
+    // $rank only takes one sort field, so: group equal players, count the
+    // players in the groups ahead (a running sum), rank = that + 1.
     const [result] = await User.aggregate([
       { $match: RANKED },
-      { $addFields: { winRate: WIN_RATE } },
-      { $setWindowFields: { sortBy: ORDER, output: { rank: { $rank: {} } } } },
+      {
+        $group: {
+          _id: { wins: '$stats.wins', winRate: WIN_RATE, matchesPlayed: '$stats.matchesPlayed' },
+          n: { $sum: 1 },
+          players: {
+            $push: {
+              username: '$username',
+              usernameLower: '$usernameLower',
+              wins: '$stats.wins',
+              losses: '$stats.losses',
+              matchesPlayed: '$stats.matchesPlayed',
+              winRate: WIN_RATE,
+            },
+          },
+        },
+      },
+      {
+        $setWindowFields: {
+          sortBy: { '_id.wins': -1, '_id.winRate': -1, '_id.matchesPlayed': 1 },
+          output: { ahead: { $sum: '$n', window: { documents: ['unbounded', -1] } } },
+        },
+      },
+      { $unwind: '$players' },
+      { $replaceWith: { $mergeObjects: ['$players', { rank: { $add: [{ $ifNull: ['$ahead', 0] }, 1] } }] } },
       { $sort: { rank: 1, usernameLower: 1 } }, // stable pages for equal players
       {
         $facet: {
@@ -60,17 +83,7 @@ export function createLeaderboard({ now = Date.now, cacheMs = STATS.LEADERBOARD_
           players: [
             { $skip: (page - 1) * limit },
             { $limit: limit },
-            {
-              $project: {
-                _id: 0,
-                rank: 1,
-                username: 1,
-                wins: '$stats.wins',
-                losses: '$stats.losses',
-                matchesPlayed: '$stats.matchesPlayed',
-                winRate: 1,
-              },
-            },
+            { $project: { _id: 0, rank: 1, username: 1, wins: 1, losses: 1, matchesPlayed: 1, winRate: 1 } },
           ],
         },
       },
@@ -85,7 +98,8 @@ export function createLeaderboard({ now = Date.now, cacheMs = STATS.LEADERBOARD_
   }
 
   // Rank of a player with these stats, or null with no counted match: one
-  // more than the number of ranked players strictly ahead in ORDER. The win
+  // more than the number of ranked players strictly ahead (wins, then win
+  // rate, then fewer matches). The win
   // rate is the same division as in the aggregate, so both agree on ties.
   async function rankOf(stats) {
     const wins = stats?.wins ?? 0;

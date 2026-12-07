@@ -16,14 +16,16 @@ import { createSocketAuth, disconnectUserSockets } from './gateway/authMiddlewar
 import { attachGateway } from './gateway/socket.js';
 import { recordMatch } from './stats/stats.service.js';
 import { createLeaderboard } from './leaderboard/leaderboard.service.js';
+import { createLeaderboardRouter } from './leaderboard/leaderboard.routes.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
-export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
+export function createApp({ jwtSecret, isProduction = false, onLogout, leaderboard = createLeaderboard() } = {}) {
   const app = express();
   applySecurity(app, { isProduction });
 
   app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout }));
+  app.use('/api', createLeaderboardRouter({ leaderboard }));
 
   app.get('/health', (_req, res) => {
     const up = isDbUp();
@@ -61,6 +63,7 @@ export function createServer(
   const app = createApp({
     jwtSecret: config.jwtSecret,
     isProduction: config.isProduction,
+    leaderboard,
     // Log out is a deliberate leave: a match in progress is forfeited, not paused.
     onLogout: (userId) => {
       gateway?.leave(userId);
