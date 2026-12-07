@@ -1,8 +1,11 @@
 // M3: the only door between clients and the game (workflow.md 3.3-3.6,
 // 3.8, 3.13). Every socket is already logged in (authMiddleware runs first).
-// Each event is shape-checked, then checked against the user's server-side
-// state before it reaches matchmaking or a room. Side, room and user always
-// come from the server's records, never from a message.
+// Every incoming packet, unknown events included, goes through the pipeline
+// of 3.8: rate limit (drop; a flood removes the socket), exact shape
+// (`invalid_message` and a strike; 10 strikes remove the socket), then the
+// user's server-side state before it reaches matchmaking or a room. Side,
+// room and user always come from the server's records, never from a message.
+// Removal for breaking the rules is a forfeit at once, never a pause.
 import { GAME, STATS } from '../core/config.js';
 import { redact } from '../core/db.js';
 import { logger } from '../core/logger.js';
@@ -10,7 +13,9 @@ import { PHASES, Room } from '../game/Room.js';
 import { createQueue } from '../matchmaking/queue.js';
 import { createRoomRegistry } from '../matchmaking/roomRegistry.js';
 import { createPresence } from './presence.js';
-import { isEmptyPayload, isValidInput, isValidPing, isValidRoomJoin } from './schemas.js';
+import { createRateLimiter } from './rateLimiter.js';
+import { isValidPacket } from './schemas.js';
+import { createStrikes } from './strikes.js';
 
 const channel = (code) => `room:${code}`;
 const SIDES = ['left', 'right'];
@@ -195,11 +200,23 @@ export function attachGateway(
     records.add(record);
   }
 
-  // Deliberate leave (leave event, Log out): out of the queue, and a match in
-  // progress is forfeited at once.
-  function leave(userId) {
+  // Deliberate leave (leave event, Log out), or removal for breaking the
+  // rules (`reason: 'kicked'`): out of the queue, a match in progress is
+  // forfeited at once, and a room outside a match closes (`opponent_left`).
+  function leave(userId, { reason = 'left' } = {}) {
     queue.leave(userId);
-    registry.leave(userId);
+    registry.leave(userId, { reason });
+  }
+
+  // Removes a socket that broke the rules (a flood, or 10 strikes). Sent at
+  // once, not through the lag delay, because the socket closes right after.
+  function kick(socket, userId, code) {
+    if (socket.data.kicked) return;
+    socket.data.kicked = true;
+    socket.emit('error', { code });
+    if (presence.isCurrent(userId, socket.id)) leave(userId, { reason: 'kicked' });
+    logger.warn(`gateway: removed user ${userId} (${code})`);
+    socket.disconnect(true);
   }
 
   io.on('connection', (socket) => {
@@ -218,16 +235,38 @@ export function attachGateway(
     const seat = registry.roomOf(userId);
     if (seat) rejoin(socket, seat, userId);
 
-    // Registers a handler that runs only for the user's live socket and only
-    // for a payload of the exact shape; anything else is `invalid_message`.
-    function on(event, isValid, handler) {
-      socket.on(event, (payload, ...extra) =>
+    // The pipeline of workflow.md 3.8, for every packet as it arrives (before
+    // the simulated lag). Checks 1 and 4 (live socket and room phase; seq)
+    // follow in `on` and in the Room.
+    const limiter = createRateLimiter({
+      limits: { input: C.INPUT_RATE_LIMIT, other: C.EVENT_RATE_LIMIT },
+      kickAfterS: C.RATE_LIMIT_KICK_SECONDS,
+    });
+    const strikes = createStrikes({ max: C.MAX_STRIKES });
+    socket.use(([event, ...args], next) => {
+      if (socket.data.kicked) return;
+      // 2. Rate limit: over it is dropped silently; a flood removes the socket.
+      const verdict = limiter.take(event === 'input' ? 'input' : 'other');
+      if (verdict === 'kick') {
+        kick(socket, userId, 'rate_limited');
+        return;
+      }
+      if (verdict === 'drop') return;
+      // 3. Exact shape: known event, exact arguments and fields.
+      if (!isValidPacket(event, args)) {
+        if (strikes.add()) kick(socket, userId, 'invalid_message');
+        else send(socket, 'error', { code: 'invalid_message' });
+        return;
+      }
+      next();
+    });
+
+    // Registers a handler that runs only for the user's live socket. The
+    // payload has already passed its schema.
+    function on(event, handler) {
+      socket.on(event, (payload) =>
         later(() => {
-          if (!presence.isCurrent(userId, socket.id)) return;
-          if (extra.length > 0 || !isValid(payload)) {
-            send(socket, 'error', { code: 'invalid_message' });
-            return;
-          }
+          if (socket.data.kicked || !presence.isCurrent(userId, socket.id)) return;
           try {
             handler(payload);
           } catch (err) {
@@ -239,7 +278,7 @@ export function attachGateway(
 
     const roomOf = () => registry.roomOf(userId)?.room ?? null;
 
-    on('queue:join', isEmptyPayload, () => {
+    on('queue:join', () => {
       if (isBusy(userId)) {
         send(socket, 'error', { code: 'already_busy' });
         return;
@@ -250,9 +289,9 @@ export function attachGateway(
       }
     });
 
-    on('queue:leave', isEmptyPayload, () => queue.leave(userId));
+    on('queue:leave', () => queue.leave(userId));
 
-    on('room:create', isEmptyPayload, () => {
+    on('room:create', () => {
       if (isBusy(userId)) {
         send(socket, 'error', { code: 'already_busy' });
         return;
@@ -260,18 +299,18 @@ export function attachGateway(
       send(socket, 'room:created', { roomCode: registry.createPrivate(userId).code });
     });
 
-    on('room:join', isValidRoomJoin, ({ roomCode }) => {
+    on('room:join', ({ roomCode }) => {
       const result = registry.join(userId, roomCode);
       if (result.error) send(socket, 'error', { code: result.error });
       else matchFound(result.entry);
     });
 
     // The Room checks the phase and the seat for each of these.
-    on('ready', isEmptyPayload, () => roomOf()?.ready(userId));
-    on('input', isValidInput, (msg) => roomOf()?.setInput(userId, msg));
-    on('rematch', isEmptyPayload, () => registry.rematch(userId));
-    on('leave', isEmptyPayload, () => leave(userId));
-    on('ping_check', isValidPing, ({ id }) => send(socket, 'pong_check', { id }));
+    on('ready', () => roomOf()?.ready(userId));
+    on('input', (msg) => roomOf()?.setInput(userId, msg));
+    on('rematch', () => registry.rematch(userId));
+    on('leave', () => leave(userId));
+    on('ping_check', ({ id }) => send(socket, 'pong_check', { id }));
 
     socket.on('disconnect', () => {
       // A replaced socket was already handled when its successor connected.
