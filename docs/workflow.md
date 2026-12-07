@@ -803,6 +803,7 @@ Definition of done for any task:
 - Rank by total wins (simple) or by an Elo rating (fairer, a bit more work in M7)?
 - Deploy online at the end, or run locally only?
 - New private GitHub repo, or an existing one?
+- Password recovery without email: admin reset script + change password (chosen), optional recovery codes later.
 
 ---
 
@@ -831,6 +832,16 @@ Items noticed in earlier phases that belong to a later one.
 - Decide ranking by wins or by Elo.
 - Record forfeits: P4 ends the match with `match:end { forfeit: true, reason, winner }` (timeout or deliberate leave); `recordMatch` must count it as a loss for the leaver.
 - The `Match` record should store the forfeit reason (`left` or `timeout`) next to `forfeit` (4.2).
+- Stop counting results between the same two accounts after 5 matches per day (anti-farming, 3.8).
+- Decide whether the leaderboard shows only players active in the last 90 days.
+
+### P5.5 Account recovery and cleanup
+
+- Change password while logged in: current + new password, rate limited, invalidates other sessions.
+- `npm run reset-password <username>` admin script: sets a temporary password and forces a change at next login.
+- `npm run cleanup-accounts` admin script: deletes accounts with 0 matches and no login for 90 days; dry-run by default.
+- Optional "Delete account" for players (password required).
+- No security questions.
 
 ### P6
 
