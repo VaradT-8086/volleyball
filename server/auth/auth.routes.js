@@ -54,8 +54,8 @@ export function createAuthRouter({
 
   const router = express.Router();
   router.use((req, res, next) => (req.method === 'POST' ? requireJson(req, res, next) : next()));
-  const authenticated = requireAuth(jwtSecret);
-  // Also open to a session that must change its password (admin reset).
+  // Open to a session that must change its password (admin reset); other
+  // routes that need a login use plain requireAuth(jwtSecret).
   const authenticatedOrMustChange = requireAuth(jwtSecret, { allowPasswordChange: true });
   // What a logged-in user sees about their own account.
   const account = (user) => ({ ...toPublic(user), mustChangePassword: Boolean(user.mustChangePassword) });
