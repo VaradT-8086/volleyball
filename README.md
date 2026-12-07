@@ -18,7 +18,9 @@ Version 1.0.0: made for local and LAN play. See the [CHANGELOG](CHANGELOG.md) an
 | --- | --- |
 | ![Result screens of the winner and the loser](docs/screenshots/result.png) | ![Profile with stats and recent matches](docs/screenshots/profile.png) |
 
-(A leaderboard screenshot is still to be added.)
+| Leaderboard |
+| --- |
+| ![Leaderboard with rank, wins, losses and win rate](docs/screenshots/leaderboard.png) |
 
 ## Features
 
