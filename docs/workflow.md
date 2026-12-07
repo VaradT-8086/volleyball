@@ -498,7 +498,7 @@ Server-wide defences:
 | Brute-forcing passwords | bcrypt plus login rate limits |
 | Faking time | The server uses only its own clock |
 
-Known limits: a bot pressing keys looks like a person, and one person could farm wins with two accounts. If farming becomes a problem, stop counting results between the same two accounts after a few matches per day.
+Known limits: a bot pressing keys looks like a person, and one person could farm wins with two accounts. Against farming (P5): only the first 5 matches per UTC day between the same two accounts update stats; later ones are still saved, with `counted: false` (3.11).
 
 ### 3.9 Client rendering (F8, F13)
 
@@ -539,12 +539,13 @@ sequenceDiagram
 ### 3.11 Match end, stats and rematch (F11, F12)
 
 1. The server sets `ended`, stops the loop, and records `endedAt`.
-2. `stats.service.recordMatch(room)` runs in a transaction: insert the `Match`, then `$inc` the winner's `wins`, the loser's `losses`, and both players' `matchesPlayed`, `pointsFor` and `pointsAgainst`.
-3. The server emits `match:end { score, winner, forfeit, yourStats }`.
-4. The result screen shows the score, the winner, and the player's new wins and losses.
-5. Play again: once both emit `rematch`, the countdown starts straight away (no ready step) with a new `matchId`, the score reset and the same sides.
-6. Back to menu or leaving: the room is closed and the other player gets `room:closed { reason: "opponent_left" }`, then returns to the menu with a short "Opponent left" notice. Ended rooms with no action are deleted after 2 minutes (`room:closed { reason: "idle" }`).
-7. Leaving or disconnecting before the match starts (`waiting_ready`) or after it ends closes the room the same way, with no stats. During a match a disconnect pauses it and a deliberate leave forfeits it (3.10).
+2. `stats.service.recordMatch()` gets a summary of the match (matchId, room code and type, players with side and score, winner, forfeit and reason, start and end times). A match with no points played is not saved and changes no stats, forfeits included.
+3. Otherwise it runs in a transaction: count the matches already counted today (UTC day of `endedAt`) between the same two accounts; insert the `Match` with `counted: true` if there are fewer than 5, else `counted: false` (anti-farming, 3.8). Only a counted match `$inc`s the winner's `wins`, the loser's `losses`, and both players' `matchesPlayed`, `pointsFor` and `pointsAgainst`. A forfeit is a loss for the player who left. A duplicate `matchId` changes nothing.
+4. When the save finishes, the server sends each player `match:end { score, winner, forfeit, reason, counted, yourStats }`, with that player's own stats and rank. If the save fails, or has not finished after `RECORD_TIMEOUT_MS` (2 s), `match:end` is sent at once with `yourStats: null` and `counted: false`; the save keeps running in the background (it is idempotent), and a late success still refreshes the stats the server shows (opponent stats in `match:found`, the leaderboard cache, a rejoin's `match:end`).
+5. The result screen shows the score, the winner, and the player's new wins, losses and rank, or why the match did not count.
+6. Play again: once both emit `rematch`, the countdown starts straight away (no ready step) with a new `matchId`, the score reset and the same sides.
+7. Back to menu or leaving: the room is closed and the other player gets `room:closed { reason: "opponent_left" }`, then returns to the menu with a short "Opponent left" notice. Ended rooms with no action are deleted after 2 minutes (`room:closed { reason: "idle" }`).
+8. Leaving or disconnecting before the match starts (`waiting_ready`) or after it ends closes the room the same way, with no stats. During a match a disconnect pauses it and a deliberate leave forfeits it (3.10).
 
 ### 3.12 Room state machine
 
@@ -591,7 +592,7 @@ Every handler checks `room.phase` first and ignores events that phase does not a
 | `input` | C→S | `seq`, `left`, `right`, `jump` | `countdown`, `playing`, `point_pause` |
 | `state` | S→C | see 3.7 | every tick unless paused |
 | `match:paused` / `match:resumed` | S→C | `who` (the side that dropped: `left` or `right`), `secondsLeft` / none | opponent dropped / back |
-| `match:end` | S→C | `score`, `winner`, `forfeit`, `reason` (only when `forfeit` is true: `left` for a deliberate leave or Log out, `timeout` when the rejoin window ran out), `yourStats` | match over |
+| `match:end` | S→C | `score`, `winner`, `forfeit`, `reason` (only when `forfeit` is true: `left` for a deliberate leave or Log out, `timeout` when the rejoin window ran out), `counted` (the result changed stats), `yourStats` (`{ wins, losses, matchesPlayed, pointsFor, pointsAgainst, rank }`, or `null` if the save failed or timed out) | match over, after the result is saved (3.11) |
 | `room:closed` | S→C | `reason`: `opponent_left` or `idle` | the other player left, or the room was idle |
 | `rematch` | C→S | none | `ended` |
 | `leave` | C→S | none | any room phase |
@@ -623,6 +624,10 @@ Starting values in `server/core/config.js`, tuned during P1 playtesting.
 | `INPUT_HEARTBEAT_MS` | 100 | client resends its key state this often |
 | `INPUT_RATE_LIMIT` / `JOIN_RATE_LIMIT` | 60 per s / 5 per min | |
 | `JWT_TTL` | 24 h | |
+| `MAX_COUNTED_PER_PAIR_PER_DAY` | 5 | anti-farming, per UTC day |
+| `LEADERBOARD_CACHE_MS` | 10000 | top list cache |
+| `LEADERBOARD_MAX_LIMIT` | 50 | |
+| `RECORD_TIMEOUT_MS` | 2000 | `match:end` waits at most this long for the save |
 
 ---
 
@@ -654,10 +659,15 @@ Indexes: `{ usernameLower: 1 }` unique; `{ "stats.wins": -1, "stats.matchesPlaye
 | `players` | array of `{ userId, username, side, score }` | always 2 |
 | `winnerId` | ObjectId | |
 | `forfeit` | boolean | |
+| `reason` | `"left"` or `"timeout"` | only when `forfeit` is true |
+| `counted` | boolean | false once the pair has 5 counted matches that UTC day (anti-farming) |
+| `pairKey` | string | the two userIds sorted and joined with `:` |
 | `startedAt` / `endedAt` | Date | |
 | `durationMs` | number | |
 
-Indexes: `{ matchId: 1 }` unique; `{ "players.userId": 1, endedAt: -1 }` for a user's history; `{ endedAt: -1 }` for recent matches.
+Indexes: `{ matchId: 1 }` unique; `{ "players.userId": 1, endedAt: -1 }` for a user's history; `{ endedAt: -1 }` for recent matches; `{ pairKey: 1, endedAt: -1 }` for the daily pair limit.
+
+Matches with no points played are not saved.
 
 ### 4.3 REST API
 
@@ -666,11 +676,13 @@ Indexes: `{ matchId: 1 }` unique; `{ "players.userId": 1, endedAt: -1 }` for a u
 | `POST /api/auth/register` | no | `201 { username }`, sets cookie |
 | `POST /api/auth/login` | no | `200 { username, stats }`, sets cookie |
 | `POST /api/auth/logout` | yes | `204`, clears cookie |
-| `GET /api/auth/me` | yes | `{ username, stats, rank }` (`rank` is `null` until P5) |
-| `GET /api/leaderboard?page=1&limit=20` | no | `{ page, total, players: [{ rank, username, wins, losses, matchesPlayed, winRate }] }`, `limit` at most 50 |
-| `GET /api/users/:username` | no | public profile: username, stats, rank, joined date |
-| `GET /api/users/:username/matches?limit=10` | no | that user's recent matches |
-| `GET /api/matches/recent?limit=10` | no | latest matches overall |
+| `GET /api/auth/me` | yes | `{ username, stats, rank }` (`rank` is `null` until the player has a counted match) |
+| `GET /api/leaderboard?page=1&limit=20` | no | `{ page, total, players: [{ rank, username, wins, losses, matchesPlayed, winRate }] }`, `limit` at most 50; `winRate` from 0 to 1 |
+| `GET /api/users/:username` | no | public profile: `{ username, stats, rank, joinedAt }` |
+| `GET /api/users/:username/matches?limit=10` | no | `{ matches }`: that user's recent matches, newest first |
+| `GET /api/matches/recent?limit=10` | no | `{ matches }`: latest matches overall |
+
+Leaderboard: players with at least one counted match, ordered by wins, then win rate, then fewer matches; equal players share a rank. `page` is an integer from 1 to 10000 and `limit` from 1 to 50, else `400 invalid_input`. An unknown or invalid username is `404 not_found`. A match in a list is `{ matchId, type, endedAt, durationMs, forfeit, reason, counted, winner, players: [{ username, side, score }] }` (`winner` is a username; user ids are never sent). Only the server's match-end path writes stats; these endpoints are read-only.
 | `GET /health` | no | `{ ok, db }` |
 
 All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `404`, `409` (username taken), `413` (request body over 10 KB), `415` (auth POST that is not JSON), `429` (rate limited), `500`.
@@ -800,7 +812,8 @@ Definition of done for any task:
 ## 6. Open questions
 
 - Match length: first to 11, win by 2, cap 15. Keep it?
-- Rank by total wins (simple) or by an Elo rating (fairer, a bit more work in M7)?
+- Rank by total wins (chosen) or by an Elo rating (fairer, a bit more work in M7)?
+- Leaderboard shows every player with at least 1 counted match. Possible later: only players active in the last 90 days.
 - Deploy online at the end, or run locally only?
 - New private GitHub repo, or an existing one?
 - Password recovery without email: admin reset script + change password (chosen), optional recovery codes later.
@@ -828,12 +841,13 @@ Items noticed in earlier phases that belong to a later one.
 
 ### P5
 
-- Fill `rank` in `GET /api/auth/me` (currently `null`).
-- Decide ranking by wins or by Elo.
-- Record forfeits: P4 ends the match with `match:end { forfeit: true, reason, winner }` (timeout or deliberate leave); `recordMatch` must count it as a loss for the leaver.
-- The `Match` record should store the forfeit reason (`left` or `timeout`) next to `forfeit` (4.2).
-- Stop counting results between the same two accounts after 5 matches per day (anti-farming, 3.8).
-- Decide whether the leaderboard shows only players active in the last 90 days.
+- ~~Fill `rank` in `GET /api/auth/me` (currently `null`).~~ Done in P5.
+- ~~Decide ranking by wins or by Elo.~~ Done in P5: by wins (section 6).
+- ~~Record forfeits: P4 ends the match with `match:end { forfeit: true, reason, winner }` (timeout or deliberate leave); `recordMatch` must count it as a loss for the leaver.~~ Done in P5.
+- ~~The `Match` record should store the forfeit reason (`left` or `timeout`) next to `forfeit` (4.2).~~ Done in P5.
+- ~~Stop counting results between the same two accounts after 5 matches per day (anti-farming, 3.8).~~ Done in P5: 5 per UTC day, later ones saved with `counted: false`.
+- ~~Decide whether the leaderboard shows only players active in the last 90 days.~~ Decided in P5: no filter for now (section 6).
+- Known limit: a player who forfeits by leaving goes straight to the menu, which may read `/me` a few ms before the save commits; the next refresh is correct.
 
 ### P5.5 Account recovery and cleanup
 
