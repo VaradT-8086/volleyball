@@ -29,6 +29,7 @@ const NOTICES = {
   bad_code: 'That code did not work. Check it and try again.',
   room_full: 'That room is already full.',
   rate_limited: 'Too many tries. Wait a minute and try again.',
+  removed: 'You were removed for breaking the rules.',
 };
 
 // Text for a room:closed reason or an error code.

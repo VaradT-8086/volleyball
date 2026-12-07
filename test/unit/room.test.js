@@ -499,6 +499,10 @@ describe('Room (P4: pause, rejoin, forfeit)', () => {
     q.timers.fireAll();
     assert.equal(q.room.lastResult.reason, 'timeout');
     assert.equal(q.room.lastResult.reason, 'timeout', 'kept for rejoin');
+    const k = live();
+    assert.equal(k.room.forfeit('a', 'kicked'), true);
+    assert.deepEqual(k.room.lastResult, { score: { left: 0, right: 0 }, winner: 'right', forfeit: true, reason: 'kicked' });
+    assert.equal(k.room.summary().reason, 'kicked');
     const r = live();
     r.room.score = { left: 10, right: 0 };
     dropBallOn(r.room, 'right');

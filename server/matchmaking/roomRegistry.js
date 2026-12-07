@@ -138,16 +138,16 @@ export function createRoomRegistry({
       if (entry.room.phase !== PHASES.ENDED) clearIdle(entry);
     },
 
-    // Deliberate leave (Leave match, Back to menu, Log out). During a match
-    // the leaver forfeits and is free at once; the other player gets
-    // match:end. Otherwise the room closes and the other player is told
-    // `opponent_left`.
-    leave(userId) {
+    // Deliberate leave (Leave match, Back to menu, Log out), or removal for
+    // breaking the rules (`reason: 'kicked'`). During a match the leaver
+    // forfeits and is free at once; the other player gets match:end.
+    // Otherwise the room closes and the other player is told `opponent_left`.
+    leave(userId, { reason = 'left' } = {}) {
       const entry = this.roomOf(userId);
       if (!entry) return false;
       if (detachForfeitLoser(entry, userId)) return true;
       if (!entry.room.inMatch) return close(entry.code, 'opponent_left', userId);
-      entry.room.forfeit(userId);
+      entry.room.forfeit(userId, reason);
       userRoom.delete(userId);
       closeIfNobodyHere(entry);
       return true;

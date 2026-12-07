@@ -178,12 +178,13 @@ export class Room {
     return true;
   }
 
-  // A deliberate leave (Leave match, Back to menu, Log out) during a match:
-  // the leaver loses at once.
-  forfeit(id) {
+  // A deliberate leave (Leave match, Back to menu, Log out) during a match,
+  // or removal for breaking the rules (`reason` 'kicked', workflow.md 3.8):
+  // the leaver loses at once, never a pause.
+  forfeit(id, reason = 'left') {
     const side = this.sideOf(id);
     if (!side || !this.inMatch) return false;
-    this.end(otherSide(side), { forfeit: 'left' });
+    this.end(otherSide(side), { forfeit: reason });
     return true;
   }
 
@@ -241,7 +242,8 @@ export class Room {
   }
 
   // `forfeit` is false for a normal end, or the reason the loser forfeited:
-  // 'left' (deliberate leave or Log out) or 'timeout' (rejoin window ran out).
+  // 'left' (deliberate leave or Log out), 'timeout' (rejoin window ran out)
+  // or 'kicked' (removed for breaking the rules).
   // The room does not send match:end itself: it carries each player's saved
   // stats, so the gateway sends it once the result is saved (workflow.md 3.11).
   end(won, { forfeit = false } = {}) {

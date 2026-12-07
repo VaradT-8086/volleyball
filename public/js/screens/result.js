@@ -8,8 +8,16 @@ import { resultStatsText } from '../shared/format.js';
 
 // Why a forfeit happened, from the winner's or the loser's side.
 const FORFEIT_TEXT = {
-  won: { left: 'Your opponent left the match.', timeout: "Your opponent didn't come back in time." },
-  lost: { left: 'You left the match.', timeout: 'You were disconnected for too long.' },
+  won: {
+    left: 'Your opponent left the match.',
+    timeout: "Your opponent didn't come back in time.",
+    kicked: 'Your opponent was removed for breaking the rules.',
+  },
+  lost: {
+    left: 'You left the match.',
+    timeout: 'You were disconnected for too long.',
+    kicked: 'You were removed for breaking the rules.',
+  },
 };
 
 export function createResultScreen({ go }) {

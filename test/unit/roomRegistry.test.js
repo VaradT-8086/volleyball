@@ -245,6 +245,26 @@ describe('roomRegistry (P4: pause, rejoin, forfeit)', () => {
     assert.equal(c.registry.rejoin('nobody'), null);
   });
 
+  test('removal for breaking the rules mid-match is a forfeit with reason kicked', () => {
+    const c = inMatch();
+    assert.equal(c.registry.leave('alice', { reason: 'kicked' }), true);
+    assert.equal(c.room.phase, PHASES.ENDED);
+    assert.deepEqual(
+      { winner: c.ended[0].summary.winner, forfeit: c.ended[0].summary.forfeit, reason: c.ended[0].summary.reason },
+      { winner: 'right', forfeit: true, reason: 'kicked' },
+    );
+    assert.equal(c.registry.roomOf('alice'), null);
+    assert.equal(c.registry.roomOf('bob'), c.entry);
+  });
+
+  test('removal outside a match closes the room like a leave', () => {
+    const c = setup();
+    const { code } = c.registry.createQueueRoom('alice', 'bob');
+    assert.equal(c.registry.leave('alice', { reason: 'kicked' }), true);
+    assert.equal(c.registry.get(code), null);
+    assert.deepEqual(c.toUser, [{ userId: 'bob', event: 'room:closed', payload: { reason: 'opponent_left' } }]);
+  });
+
   test('rejoin outside a match changes nothing in the room', () => {
     const c = setup();
     const entry = c.registry.createQueueRoom('alice', 'bob');

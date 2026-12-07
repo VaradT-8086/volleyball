@@ -22,7 +22,7 @@ const matchSchema = new mongoose.Schema({
   },
   winnerId: { type: mongoose.Schema.Types.ObjectId, required: true },
   forfeit: { type: Boolean, required: true },
-  reason: { type: String, enum: ['left', 'timeout'] }, // only when forfeit is true
+  reason: { type: String, enum: ['left', 'timeout', 'kicked'] }, // only when forfeit is true
   counted: { type: Boolean, required: true }, // false: over the daily pair limit
   pairKey: { type: String, required: true }, // both userIds, sorted, joined by ':'
   startedAt: { type: Date },

@@ -59,5 +59,8 @@ describe('client text for stats and matches', () => {
     assert.equal(bob.won, true);
     assert.equal(bob.text, 'Won 4 : 6 vs Alice');
     assert.deepEqual(bob.notes, []);
+    assert.deepEqual(matchLine({ ...match, reason: 'kicked', counted: true }, 'alice').notes, [
+      'forfeit: removed for breaking the rules',
+    ]);
   });
 });
