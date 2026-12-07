@@ -253,9 +253,9 @@ describe('accounts and login (/api/auth)', { timeout: 180_000 }, () => {
       assert.equal(res.status, 401);
     });
 
-    test('logout returns 204, clears the cookie and calls onLogout', async () => {
+    test('logout returns 204, clears the cookie and calls endSessions', async () => {
       const calls = [];
-      const withHook = newApp({ onLogout: (id) => calls.push(id) });
+      const withHook = newApp({ endSessions: async (id) => calls.push(id) });
       const res = await request(withHook)
         .post('/api/auth/logout')
         .set('Content-Type', 'application/json')

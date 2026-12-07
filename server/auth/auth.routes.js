@@ -28,10 +28,12 @@ function requireJson(req, _res, next) {
 }
 
 // `rankOf(stats)` gives the player's leaderboard rank, or null (M8 supplies it).
+// `endSessions(userId)` takes the user out of the queue, forfeits a match in
+// progress (waiting for that result to be saved) and closes all their sockets.
 export function createAuthRouter({
   jwtSecret,
   isProduction = false,
-  onLogout = () => {},
+  endSessions = async () => {},
   now = Date.now,
   rankOf = async () => null,
 }) {
@@ -77,9 +79,9 @@ export function createAuthRouter({
     res.status(200).json(toPublic(user));
   });
 
-  router.post('/logout', authenticated, (req, res) => {
+  router.post('/logout', authenticated, async (req, res) => {
     res.clearCookie(COOKIE, cookieOptions);
-    onLogout(req.user.id);
+    await endSessions(req.user.id);
     res.status(204).end();
   });
 
