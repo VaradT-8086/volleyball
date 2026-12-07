@@ -15,7 +15,8 @@
     "test:unit": "node --test \"test/unit/**/*.test.js\"",
     "test:integration": "node --test \"test/integration/**/*.test.js\"",
     "lint": "eslint .",
-    "reset-password": "node scripts/resetPassword.js"
+    "reset-password": "node scripts/resetPassword.js",
+    "cleanup-accounts": "node scripts/cleanupAccounts.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
