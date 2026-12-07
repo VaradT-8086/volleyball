@@ -24,7 +24,7 @@ export function createApp({ jwtSecret, isProduction = false, onLogout, leaderboa
   const app = express();
   applySecurity(app, { isProduction });
 
-  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout }));
+  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout, rankOf: leaderboard.rankOf }));
   app.use('/api', createLeaderboardRouter({ leaderboard }));
 
   app.get('/health', (_req, res) => {

@@ -7,6 +7,7 @@ import { createApp, createSaveResult } from '../../server/index.js';
 import { User } from '../../server/auth/user.model.js';
 import { Match } from '../../server/stats/match.model.js';
 import { createLeaderboard } from '../../server/leaderboard/leaderboard.service.js';
+import { signToken } from '../../server/auth/token.js';
 
 // Leaderboard, profile and match history endpoints (workflow.md M8, 4.3) on
 // an in-memory replica set. Never the Atlas URI from .env.
@@ -230,6 +231,20 @@ describe('leaderboard API (workflow.md 4.3)', { timeout: 180_000 }, () => {
     assert.equal(recent.body.matches[0].matchId, latest.matchId);
     assert.equal((await get('/api/matches/recent')).body.matches.length, 3);
     assert.doesNotMatch(mine.text + recent.text, /userId|pairKey|"_id"/);
+  });
+
+  test('/api/auth/me has the real rank, or null with no counted match', async () => {
+    await seedRanking();
+    const me = async (username) => {
+      const user = await User.findOne({ username });
+      const cookie = `token=${signToken({ id: user._id, username }, SECRET)}`;
+      return request(app).get('/api/auth/me').set('Cookie', cookie).then(track);
+    };
+    const delta = await me('Delta');
+    assert.equal(delta.status, 200);
+    assert.deepEqual(delta.body, { username: 'Delta', stats: stats(3, 3), rank: 3 });
+    assert.equal((await me('Golf')).body.rank, 7);
+    assert.equal((await me('Hotel')).body.rank, null);
   });
 
   test('no REST endpoint can change stats', async () => {
