@@ -111,7 +111,7 @@ export function overlayLines(state, view) {
     }
     case 'ended': {
       const won = view.matchEnd && view.side && view.matchEnd.winner === view.side;
-      return [won ? 'You win!' : 'You lose', `${state.score.left} : ${state.score.right}`, 'Reload the page to play again'];
+      return [won ? 'You win!' : 'You lose', `${state.score.left} : ${state.score.right}`, 'Press Esc for the menu'];
     }
     default:
       return [];
