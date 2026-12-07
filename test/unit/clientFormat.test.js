@@ -30,7 +30,7 @@ describe('client text for stats and matches', () => {
       'Daily limit with this opponent reached: not counted. Wins 4 · Losses 2 · #3',
     );
     assert.match(resultStatsText({ score: { left: 0, right: 0 }, counted: false, yourStats }), /^No points played/);
-    assert.equal(resultStatsText({ score, counted: false, yourStats: null }), 'Stats could not be saved.');
+    assert.equal(resultStatsText({ score, counted: false, yourStats: null }), "Stats aren't available right now.");
     assert.equal(
       resultStatsText({ score, counted: true, yourStats: { ...yourStats, rank: null } }),
       'Wins 4 · Losses 2',

@@ -11,7 +11,7 @@ export function statsLine(stats = {}) {
 
 // The stats line under a result (match:end, workflow.md 3.11).
 export function resultStatsText({ score, counted, yourStats }) {
-  if (!yourStats) return 'Stats could not be saved.';
+  if (!yourStats) return "Stats aren't available right now.";
   const line = `Wins ${yourStats.wins} · Losses ${yourStats.losses}${yourStats.rank ? ` · #${yourStats.rank}` : ''}`;
   if (counted) return line;
   const noPoints = (score?.left ?? 0) + (score?.right ?? 0) === 0;
