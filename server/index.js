@@ -19,7 +19,7 @@ const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
 export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
   const app = express();
-  applySecurity(app);
+  applySecurity(app, { isProduction });
 
   app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout }));
 
