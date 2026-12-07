@@ -17,7 +17,7 @@ export const GAME = Object.freeze({
   PLAYER_SPEED: 6,
   JUMP_VELOCITY: -12,
   PLAYER_RADIUS: 40,
-  BALL_RADIUS: 14,
+  BALL_RADIUS: 17,
   BALL_MAX_SPEED: 16,
   BALL_BOUNCE: 0.9, // restitution off walls, ceiling and net
   HIT_BOOST: 0.5, // share of player velocity added to the ball on contact

@@ -6,5 +6,5 @@ export const GROUND_Y = 400;
 export const NET_HEIGHT = 120;
 export const NET_WIDTH = 8;
 export const PLAYER_RADIUS = 40;
-export const BALL_RADIUS = 14;
+export const BALL_RADIUS = 17;
 export const INPUT_HEARTBEAT_MS = 100;
