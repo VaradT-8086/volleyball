@@ -244,9 +244,8 @@ describe('matchmaking and rooms over Socket.IO (gateway/socket.js)', { timeout: 
     assert.deepEqual(s.score, { left: 0, right: 0 });
   });
 
-  test('leaving mid-match closes the room; the other player gets opponent_left', async () => {
+  test('leaving before the match starts closes the room; the other player gets opponent_left', async () => {
     const { a, b, roomCode } = await privatePair();
-    await startCountdown(a, b);
     const closed = next(b, 'room:closed');
     const aClosed = none(a, 'room:closed');
     a.emit('leave');
@@ -258,13 +257,17 @@ describe('matchmaking and rooms over Socket.IO (gateway/socket.js)', { timeout: 
     await waitFor(() => gateway.queue.has(b.userId));
   });
 
-  test('disconnecting mid-match closes the room for the other player', async () => {
-    const { a, b, roomCode } = await privatePair();
+  test('leaving mid-match is a forfeit: the other player wins at once, the leaver is free', async () => {
+    const { a, b, roomCode, fb } = await privatePair();
     await startCountdown(a, b);
-    const closed = next(b, 'room:closed');
-    a.disconnect();
-    assert.deepEqual(await closed, { reason: 'opponent_left' });
-    assert.equal(gateway.registry.get(roomCode), null);
+    const end = next(b, 'match:end');
+    a.emit('leave');
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true });
+    assert.equal(gateway.registry.roomOf(a.userId), null);
+    assert.equal(gateway.registry.roomOf(b.userId)?.code, roomCode, 'b stays on the result');
+    a.emit('queue:join');
+    await waitFor(() => gateway.queue.has(a.userId));
+    a.emit('queue:leave');
   });
 
   test('a second socket for the same user closes the first with logged_in_elsewhere', async () => {
@@ -276,25 +279,6 @@ describe('matchmaking and rooms over Socket.IO (gateway/socket.js)', { timeout: 
     await gone;
     assert.equal(a2.connected, true);
     await waitFor(() => gateway.presence.isCurrent(a1.userId, a2.id));
-  });
-
-  test('a replaced socket while in a room counts as leaving; the new socket is on the menu', async () => {
-    const { a, b, roomCode } = await privatePair();
-    await startCountdown(a, b);
-    const err = next(a, 'error');
-    const closed = next(b, 'room:closed');
-    const a2 = await player(a.n);
-    assert.deepEqual(await err, { code: 'logged_in_elsewhere' });
-    assert.deepEqual(await closed, { reason: 'opponent_left' });
-    assert.equal(gateway.registry.get(roomCode), null);
-    assert.equal(gateway.registry.roomOf(a.userId), null);
-
-    a2.emit('room:create');
-    assert.match((await next(a2, 'room:created')).roomCode, /^[A-Z2-9]{6}$/, 'not already_busy');
-    a2.emit('leave');
-    await waitFor(() => gateway.registry.roomOf(a.userId) === null);
-    a2.emit('queue:join');
-    await waitFor(() => gateway.queue.has(a.userId));
   });
 
   test('a replaced socket while queued leaves the queue', async () => {

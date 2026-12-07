@@ -116,4 +116,35 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
     await new Promise((resolve) => setTimeout(resolve, 50)); // server-side disconnect
     assert.equal(gateway.presence.size, 0);
   });
+
+  test('logging out mid-match is a forfeit, not a pause', async () => {
+    const cookieA = await register('Quitter_1');
+    const cookieB = await register('Stayer_1');
+    const a = client(cookieA);
+    const b = client(cookieB);
+    await Promise.all([once(a, 'connect'), once(b, 'connect')]);
+    const found = [once(a, 'match:found'), once(b, 'match:found')];
+    a.emit('queue:join');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    b.emit('queue:join');
+    const [, fb] = await Promise.all(found);
+    const countdown = once(b, 'countdown');
+    a.emit('ready');
+    b.emit('ready');
+    await countdown;
+
+    let paused = false;
+    b.on('match:paused', () => {
+      paused = true;
+    });
+    const end = once(b, 'match:end');
+    const res = await request(app)
+      .post('/api/auth/logout')
+      .set('Content-Type', 'application/json')
+      .set('Cookie', cookieA)
+      .send({});
+    assert.equal(res.status, 204);
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true });
+    assert.equal(paused, false);
+  });
 });

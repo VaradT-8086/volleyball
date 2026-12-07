@@ -5,70 +5,97 @@
 // come from the server's records, never from a message.
 import { GAME } from '../core/config.js';
 import { logger } from '../core/logger.js';
-import { Room } from '../game/Room.js';
+import { PHASES, Room } from '../game/Room.js';
 import { createQueue } from '../matchmaking/queue.js';
 import { createRoomRegistry } from '../matchmaking/roomRegistry.js';
 import { createPresence } from './presence.js';
-import { isEmptyPayload, isValidInput, isValidRoomJoin } from './schemas.js';
+import { isEmptyPayload, isValidInput, isValidPing, isValidRoomJoin } from './schemas.js';
 
 const channel = (code) => `room:${code}`;
+
+// Socket.IO sends `null` for an explicit undefined; events with no payload
+// (match:resumed) are sent with no argument at all.
+const emitTo = (target, event, payload) => (payload === undefined ? target.emit(event) : target.emit(event, payload));
 
 // `roomOptions` go to every Room (tests: loop, timers, random);
 // `registryOptions` to the registry (tests: timers, now, joinLimiter).
 export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions = {} } = {}) {
   const presence = createPresence();
+  const profiles = new Map(); // userId -> { username, wins, losses }, kept while away
   const queue = createQueue({ isAlive: (userId) => presence.isLive(userId) });
   const registry = createRoomRegistry({
     C,
-    emitToRoom: (code, event, payload) => io.to(channel(code)).emit(event, payload),
-    emitToUser: (userId, event, payload) => presence.get(userId)?.emit(event, payload),
+    emitToRoom: (code, event, payload) => emitTo(io.to(channel(code)), event, payload),
+    emitToUser: (userId, event, payload) => {
+      const socket = presence.get(userId);
+      if (socket) emitTo(socket, event, payload);
+    },
     onClose: (code) => io.in(channel(code)).socketsLeave(channel(code)),
     isBusy: (userId) => queue.has(userId),
+    isConnected: (userId) => presence.isLive(userId),
     createRoom: (opts) => new Room({ ...opts, ...roomOptions }),
     ...registryOptions,
   });
 
   const isBusy = (userId) => queue.has(userId) || registry.roomOf(userId) !== null;
 
-  // Both players are seated: join their sockets to the room channel and tell
-  // each one their side and opponent (workflow.md 3.4 step 5).
-  function matchFound(entry) {
-    const { code, room } = entry;
-    const [a, b] = entry.members;
-    for (const [me, them] of [
-      [a, b],
-      [b, a],
-    ]) {
-      const socket = presence.get(me);
-      const opponent = presence.get(them)?.data.user;
-      socket?.join(channel(code));
-      socket?.emit('match:found', {
-        roomCode: code,
-        side: room.sideOf(me),
-        opponent: { username: opponent?.username ?? '?', wins: opponent?.wins ?? 0, losses: opponent?.losses ?? 0 },
-      });
-    }
-    room.broadcastState();
+  // Joins the user's socket to the room channel and tells them their side
+  // and opponent (workflow.md 3.4 step 5; also on rejoin, 3.10).
+  function sendSeat(entry, me) {
+    const socket = presence.get(me);
+    if (!socket) return;
+    const them = entry.members.find((id) => id !== me);
+    const opponent = profiles.get(them);
+    socket.join(channel(entry.code));
+    socket.emit('match:found', {
+      roomCode: entry.code,
+      side: entry.room.sideOf(me),
+      opponent: { username: opponent?.username ?? '?', wins: opponent?.wins ?? 0, losses: opponent?.losses ?? 0 },
+    });
   }
 
-  // Leaving the queue and any room. P3: a room closes and the other player
-  // gets room:closed { reason: "opponent_left" } (P4: pause and rejoin).
-  function leaveAll(userId) {
+  // Both players are seated.
+  function matchFound(entry) {
+    for (const id of entry.members) sendSeat(entry, id);
+    entry.room.broadcastState();
+  }
+
+  // A user with a room connects again (reload, new device, replaced socket):
+  // back to their seat with the current state (workflow.md 3.3 step 4, 3.10).
+  function rejoin(socket, entry, userId) {
+    const { room } = entry;
+    if (room.phase === PHASES.WAITING_OPPONENT) {
+      socket.emit('room:created', { roomCode: entry.code });
+      return;
+    }
+    sendSeat(entry, userId);
+    socket.emit('state', room.snapshot());
+    registry.rejoin(userId); // paused or running: countdown for both, match:resumed
+    if (room.phase === PHASES.ENDED && room.lastResult) socket.emit('match:end', room.lastResult);
+  }
+
+  // Deliberate leave (leave event, Log out): out of the queue, and a match in
+  // progress is forfeited at once.
+  function leave(userId) {
     queue.leave(userId);
     registry.leave(userId);
   }
 
   io.on('connection', (socket) => {
-    const { id: userId } = socket.data.user;
+    const { id: userId, username, wins, losses } = socket.data.user;
+    profiles.set(userId, { username, wins, losses });
 
-    // One live socket per user. The replaced socket counts as leaving: its
-    // room closes and the new socket starts on the menu.
+    // One live socket per user. The old one is closed (its disconnect is
+    // then a no-op) and the user leaves the queue; a room seat is kept and
+    // the new socket rejoins it below.
     const previous = presence.register(userId, socket);
     if (previous) {
-      leaveAll(userId);
+      queue.leave(userId);
       previous.emit('error', { code: 'logged_in_elsewhere' });
       previous.disconnect(true);
     }
+    const seat = registry.roomOf(userId);
+    if (seat) rejoin(socket, seat, userId);
 
     // Registers a handler that runs only for the user's live socket and only
     // for a payload of the exact shape; anything else is `invalid_message`.
@@ -120,11 +147,15 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
     on('ready', isEmptyPayload, () => roomOf()?.ready(userId));
     on('input', isValidInput, (msg) => roomOf()?.setInput(userId, msg));
     on('rematch', isEmptyPayload, () => registry.rematch(userId));
-    on('leave', isEmptyPayload, () => registry.leave(userId));
+    on('leave', isEmptyPayload, () => leave(userId));
+    on('ping_check', isValidPing, ({ id }) => socket.emit('pong_check', { id }));
 
     socket.on('disconnect', () => {
       // A replaced socket was already handled when its successor connected.
-      if (presence.unregister(userId, socket.id)) leaveAll(userId);
+      if (!presence.unregister(userId, socket.id)) return;
+      queue.leave(userId);
+      registry.disconnect(userId); // pauses a match, closes an idle room
+      if (!registry.roomOf(userId)) profiles.delete(userId);
     });
   });
 
@@ -132,6 +163,7 @@ export function attachGateway(io, { C = GAME, roomOptions = {}, registryOptions 
     presence,
     queue,
     registry,
+    leave,
     dispose() {
       registry.dispose();
     },

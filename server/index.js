@@ -39,17 +39,22 @@ export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
 // `loadUser`, `roomOptions` and `registryOptions` are for tests.
 export function createServer(config, { loadUser, roomOptions, registryOptions } = {}) {
   let io = null;
+  let gateway = null;
   const app = createApp({
     jwtSecret: config.jwtSecret,
     isProduction: config.isProduction,
-    onLogout: (userId) => io && disconnectUserSockets(io, userId),
+    // Log out is a deliberate leave: a match in progress is forfeited, not paused.
+    onLogout: (userId) => {
+      gateway?.leave(userId);
+      if (io) disconnectUserSockets(io, userId);
+    },
   });
   const server = http.createServer(app);
   // No CORS option: browsers may only connect from the same origin.
   io = new Server(server, { maxHttpBufferSize: 1024 });
   io.engine.use(cookieParser());
   io.use(createSocketAuth({ jwtSecret: config.jwtSecret, ...(loadUser && { loadUser }) }));
-  const gateway = attachGateway(io, { C: config.game, roomOptions, registryOptions });
+  gateway = attachGateway(io, { C: config.game, roomOptions, registryOptions });
   return { app, server, io, gateway };
 }
 
