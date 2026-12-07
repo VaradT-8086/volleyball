@@ -114,12 +114,13 @@ describe('accounts and login (/api/auth)', { timeout: 180_000 }, () => {
       await post(newApp(), '/api/auth/register', { username: 'Carol', password: PASSWORD });
     });
 
-    test('correct password: 200 { username, stats } and a cookie; case-insensitive username', async () => {
+    test('correct password: 200 { username, stats, mustChangePassword } and a cookie; case-insensitive username', async () => {
       const res = await post(newApp(), '/api/auth/login', { username: 'CAROL', password: PASSWORD });
       assert.equal(res.status, 200);
       assert.deepEqual(res.body, {
         username: 'Carol',
         stats: { wins: 0, losses: 0, matchesPlayed: 0, pointsFor: 0, pointsAgainst: 0 },
+        mustChangePassword: false,
       });
       assert.ok(tokenCookie(res));
       const user = await User.findOne({ usernameLower: 'carol' });
@@ -207,12 +208,13 @@ describe('accounts and login (/api/auth)', { timeout: 180_000 }, () => {
       assert.deepEqual(res.body, { error: 'unauthorized' });
     });
 
-    test('/me with the cookie returns { username, stats, rank: null }', async () => {
+    test('/me with the cookie returns { username, stats, mustChangePassword, rank: null }', async () => {
       const res = await getMe(app, cookie);
       assert.equal(res.status, 200);
       assert.deepEqual(res.body, {
         username: 'Erin',
         stats: { wins: 0, losses: 0, matchesPlayed: 0, pointsFor: 0, pointsAgainst: 0 },
+        mustChangePassword: false,
         rank: null,
       });
     });

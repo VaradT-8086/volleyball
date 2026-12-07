@@ -55,6 +55,10 @@ export function createAuthRouter({
   const router = express.Router();
   router.use((req, res, next) => (req.method === 'POST' ? requireJson(req, res, next) : next()));
   const authenticated = requireAuth(jwtSecret);
+  // Also open to a session that must change its password (admin reset).
+  const authenticatedOrMustChange = requireAuth(jwtSecret, { allowPasswordChange: true });
+  // What a logged-in user sees about their own account.
+  const account = (user) => ({ ...toPublic(user), mustChangePassword: Boolean(user.mustChangePassword) });
 
   router.post('/register', async (req, res) => {
     if (!registerLimit.hit(req.ip)) throw rateLimited();
@@ -78,10 +82,10 @@ export function createAuthRouter({
     }
     loginUserLimit.reset(userKey);
     setCookie(res, user);
-    res.status(200).json(toPublic(user));
+    res.status(200).json(account(user));
   });
 
-  router.post('/logout', authenticated, async (req, res) => {
+  router.post('/logout', authenticatedOrMustChange, async (req, res) => {
     res.clearCookie(COOKIE, cookieOptions);
     await endSessions(req.user.id);
     res.status(204).end();
@@ -90,7 +94,7 @@ export function createAuthRouter({
   // Change password (workflow.md M2, 3.2). The session that changed it gets a
   // fresh cookie; every other session ends (tokenVersion), and all of the
   // user's sockets are closed (the client reconnects with the new cookie).
-  router.post('/change-password', authenticated, async (req, res) => {
+  router.post('/change-password', authenticatedOrMustChange, async (req, res) => {
     if (!passwordLimit.hit(`change:${req.user.id}`)) throw rateLimited();
     const { currentPassword, newPassword } = parsePasswordChange(req.body);
     await auth.checkPassword(req.user.id, currentPassword);
@@ -99,11 +103,11 @@ export function createAuthRouter({
     const user = await auth.changePassword(req.user.id, newPassword);
     setCookie(res, user);
     await endSessions(req.user.id);
-    res.json({ ...toPublic(user), mustChangePassword: false });
+    res.json(account(user));
   });
 
-  router.get('/me', authenticated, async (req, res) => {
-    const user = toPublic(req.user.doc);
+  router.get('/me', authenticatedOrMustChange, async (req, res) => {
+    const user = account(req.user.doc);
     res.json({ ...user, rank: await rankOf(user.stats) });
   });
 
