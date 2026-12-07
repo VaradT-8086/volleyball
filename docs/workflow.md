@@ -700,11 +700,11 @@ Starting values in `server/core/config.js`, tuned during P1 playtesting.
 | `GROUND_Y` / `NET_HEIGHT` | 400 / 120 | |
 | `NET_WIDTH` | 8 | |
 | `GRAVITY` | 0.6 | units per tick² |
-| `PLAYER_SPEED` / `JUMP_VELOCITY` | 7 / -13 | units per tick; raised after P1 playtest (from 6 / -12) |
+| `PLAYER_SPEED` / `JUMP_VELOCITY` | 7.7 / -13.65 | units per tick; raised after P1 playtest (from 6 / -12), then after v1.0 (from 7 / -13) |
 | `PLAYER_RADIUS` / `BALL_RADIUS` | 40 / 17 | ball radius raised from 14 after the P1 playtest |
-| `BALL_MAX_SPEED` | 16 | units per tick |
+| `BALL_MAX_SPEED` | 14.5 | units per tick; lowered after v1.0 (from 16) |
 | `BALL_BOUNCE` | 0.9 | restitution off walls, ceiling and net |
-| `HIT_BOOST` | 0.5 | share of the player's velocity added to the ball on contact |
+| `HIT_BOOST` | 0.45 | lowered after v1.0 (from 0.5); share of the player's velocity added to the ball on contact |
 | `POINTS_TO_WIN` / `WIN_BY` / `POINT_CAP` | 11 / 2 / 15 | |
 | `POINT_PAUSE_MS` / `REJOIN_WINDOW_MS` | 1500 / 30000 | |
 | `PAUSE_LIMIT` / `PAUSE_BUDGET_MS` | 3 / 60000 | pauses and total pause time per player per match (P6, 3.10) |

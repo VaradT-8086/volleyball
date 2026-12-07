@@ -14,13 +14,13 @@ export const GAME = Object.freeze({
   NET_HEIGHT: 120,
   NET_WIDTH: 8,
   GRAVITY: 0.6,
-  PLAYER_SPEED: 7,
-  JUMP_VELOCITY: -13,
+  PLAYER_SPEED: 7.7,
+  JUMP_VELOCITY: -13.65,
   PLAYER_RADIUS: 40,
   BALL_RADIUS: 17,
-  BALL_MAX_SPEED: 16,
+  BALL_MAX_SPEED: 14.5,
   BALL_BOUNCE: 0.9, // restitution off walls, ceiling and net
-  HIT_BOOST: 0.5, // share of player velocity added to the ball on contact
+  HIT_BOOST: 0.45, // share of player velocity added to the ball on contact
   MAX_TOUCHES: 6, // per side before the ball crosses the net; the 7th is a fault
   TOUCH_COOLDOWN_TICKS: 5, // ticks without contact before contact again is a new touch
   MAX_SIDE_TIME_MS: 12000, // ball on one side longer than this without crossing: a fault
