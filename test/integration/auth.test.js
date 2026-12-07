@@ -234,6 +234,20 @@ describe('accounts and login (/api/auth)', { timeout: 180_000 }, () => {
       assert.equal((await getMe(app, goneCookie)).status, 401);
     });
 
+    test('a token with an older version is rejected (password changed or reset)', async () => {
+      const res = await post(app, '/api/auth/register', { username: 'Versioned', password: PASSWORD });
+      const old = cookiePair(res);
+      assert.equal((await getMe(app, old)).status, 200);
+      const user = await User.findOneAndUpdate(
+        { usernameLower: 'versioned' },
+        { $inc: { tokenVersion: 1 } },
+        { returnDocument: 'after' },
+      );
+      assert.equal((await getMe(app, old)).status, 401);
+      const fresh = `token=${signToken({ id: user._id, username: 'Versioned', version: 1 }, SECRET)}`;
+      assert.equal((await getMe(app, fresh)).status, 200);
+    });
+
     test('logout needs a login', async () => {
       const res = await post(app, '/api/auth/logout', {});
       assert.equal(res.status, 401);

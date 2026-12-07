@@ -20,6 +20,11 @@ const userSchema = new mongoose.Schema(
     passwordHash: { type: String, required: true, select: false },
     stats: { type: statsSchema, default: () => ({}) },
     lastLoginAt: { type: Date },
+    // In the JWT as `ver`; bumped when the password changes or is reset, so
+    // older tokens stop working (workflow.md M2).
+    tokenVersion: { type: Number, default: 0, min: 0 },
+    // Set by the admin reset: the session may only choose a new password.
+    mustChangePassword: { type: Boolean, default: false },
   },
   { timestamps: { createdAt: true, updatedAt: false } },
 );

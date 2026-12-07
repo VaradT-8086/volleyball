@@ -96,6 +96,12 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
     await assertRejected(cookie);
   });
 
+  test('a token with an older version is rejected', async () => {
+    // Created directly: the register route allows only 5 per hour per IP.
+    const user = await User.create({ username: 'Old_token', passwordHash: 'x'.repeat(60), tokenVersion: 1 });
+    await assertRejected(`token=${signToken({ id: user._id, username: 'Old_token', version: 0 }, SECRET)}`);
+  });
+
   test('a logged-in socket connects and is registered; logout closes it', async () => {
     const cookie = await register('Player_one');
     const socket = client(cookie);

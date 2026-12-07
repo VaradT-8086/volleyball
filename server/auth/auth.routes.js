@@ -43,7 +43,7 @@ export function createAuthRouter({
 
   const cookieOptions = { httpOnly: true, sameSite: 'strict', secure: isProduction, path: '/' };
   const setCookie = (res, user) =>
-    res.cookie(COOKIE, signToken({ id: user._id, username: user.username }, jwtSecret), {
+    res.cookie(COOKIE, signToken({ id: user._id, username: user.username, version: user.tokenVersion ?? 0 }, jwtSecret), {
       ...cookieOptions,
       maxAge: COOKIE_MAX_AGE_MS,
     });

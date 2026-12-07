@@ -1,5 +1,6 @@
 // M2: Express middleware. Reads the `token` cookie, verifies the JWT, loads the
-// user (who must still exist) and sets req.user = { id, username }.
+// user (who must still exist, with the same tokenVersion as the token) and
+// sets req.user = { id, username, doc }.
 import { AppError } from '../core/errors.js';
 import { verifyToken } from './token.js';
 import { getUserById } from './auth.service.js';
@@ -9,7 +10,7 @@ export function requireAuth(jwtSecret, { loadUser = getUserById } = {}) {
     const claims = verifyToken(req.cookies?.token, jwtSecret);
     if (!claims) return next(new AppError('unauthorized', 401));
     const user = await loadUser(claims.id);
-    if (!user) return next(new AppError('unauthorized', 401));
+    if (!user || (user.tokenVersion ?? 0) !== claims.version) return next(new AppError('unauthorized', 401));
     req.user = { id: String(user._id), username: user.username, doc: user };
     return next();
   };

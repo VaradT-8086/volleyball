@@ -19,8 +19,22 @@ test('usernameLower is set from username and stats default to zero', async () =>
   assert.deepEqual(toPublic(user).stats, { wins: 0, losses: 0, matchesPlayed: 0, pointsFor: 0, pointsAgainst: 0 });
 });
 
+test('tokenVersion defaults to 0 and mustChangePassword to false', async () => {
+  const user = new User({ username: 'Bob', passwordHash: 'x' });
+  await user.validate();
+  assert.equal(user.tokenVersion, 0);
+  assert.equal(user.mustChangePassword, false);
+});
+
 test('toPublic returns only username and stats', () => {
-  const out = toPublic({ username: 'Bob', passwordHash: '$2b$12$secret', _id: 'x', stats: { wins: 2, extra: 1 } });
+  const out = toPublic({
+    username: 'Bob',
+    passwordHash: '$2b$12$secret',
+    _id: 'x',
+    tokenVersion: 4,
+    mustChangePassword: true,
+    stats: { wins: 2, extra: 1 },
+  });
   assert.deepEqual(out, {
     username: 'Bob',
     stats: { wins: 2, losses: 0, matchesPlayed: 0, pointsFor: 0, pointsAgainst: 0 },
