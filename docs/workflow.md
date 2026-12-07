@@ -595,13 +595,18 @@ Starting values in `server/core/config.js`, tuned during P1 playtesting.
 | `TICK_RATE` | 30 | per second |
 | `FIELD_W` x `FIELD_H` | 800 x 450 | logical units |
 | `GROUND_Y` / `NET_HEIGHT` | 400 / 120 | |
+| `NET_WIDTH` | 8 | |
 | `GRAVITY` | 0.6 | units per tick² |
-| `PLAYER_SPEED` / `JUMP_VELOCITY` | 6 / -12 | units per tick |
-| `PLAYER_RADIUS` / `BALL_RADIUS` | 40 / 14 | |
+| `PLAYER_SPEED` / `JUMP_VELOCITY` | 7 / -13 | units per tick; raised after P1 playtest (from 6 / -12) |
+| `PLAYER_RADIUS` / `BALL_RADIUS` | 40 / 17 | ball radius raised from 14 after the P1 playtest |
 | `BALL_MAX_SPEED` | 16 | units per tick |
+| `BALL_BOUNCE` | 0.9 | restitution off walls, ceiling and net |
+| `HIT_BOOST` | 0.5 | share of the player's velocity added to the ball on contact |
 | `POINTS_TO_WIN` / `WIN_BY` / `POINT_CAP` | 11 / 2 / 15 | |
 | `POINT_PAUSE_MS` / `REJOIN_WINDOW_MS` | 1500 / 30000 | |
+| `COUNTDOWN_MS` | 3000 | |
 | `INTERP_DELAY_MS` | 100 | client |
+| `INPUT_HEARTBEAT_MS` | 100 | client resends its key state this often |
 | `INPUT_RATE_LIMIT` / `JOIN_RATE_LIMIT` | 60 per s / 5 per min | |
 | `JWT_TTL` | 24 h | |
 

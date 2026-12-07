@@ -1,5 +1,5 @@
 // M1: server entry. Creates the Express app and HTTP server, attaches
-// Socket.IO and starts listening. Socket events arrive in P1 (game) and P3 (gateway).
+// Socket.IO and starts listening. P1 uses one hard-coded room; the gateway arrives in P3.
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -9,6 +9,7 @@ import { connectDb, disconnectDb, isDbUp } from './core/db.js';
 import { logger } from './core/logger.js';
 import { errorHandler, notFound } from './core/errors.js';
 import { applySecurity } from './core/security.js';
+import { attachOfflineRoom } from './game/offlineRoom.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
@@ -36,6 +37,7 @@ export async function start() {
   const server = http.createServer(app);
   // No CORS option: browsers may only connect from the same origin.
   const io = new Server(server, { maxHttpBufferSize: 1024 });
+  const room = attachOfflineRoom(io, { C: config.game });
 
   await new Promise((resolve) => server.listen(config.port, resolve));
   logger.info(`Listening on http://localhost:${server.address().port} (${config.nodeEnv})`);
@@ -46,6 +48,7 @@ export async function start() {
     shuttingDown = true;
     logger.info(`${signal} received, shutting down`);
     try {
+      room.dispose();
       await io.close(); // also closes the HTTP server
       await disconnectDb();
       process.exit(0);
