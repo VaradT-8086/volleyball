@@ -8,13 +8,15 @@ import { signToken } from '../../server/auth/token.js';
 // SIM_LAG_MS (lag testing): every message is delayed by half of it each way,
 // so a ping round trip takes about SIM_LAG_MS longer.
 const SECRET = 'test-secret-'.padEnd(64, 'x');
+// No database here: results are not saved, so match:end has no stats.
+const noSave = async () => null;
 const ID = '000000000000000000000777';
 const loadUser = async (id) => (id === ID ? { _id: ID, username: 'Laggy' } : null);
 
 async function roundTrip(simLagMs) {
   const { server, io, gateway } = createServer(
     { jwtSecret: SECRET, isProduction: false, game: GAME, simLagMs },
-    { loadUser },
+    { loadUser, recordResult: noSave },
   );
   await new Promise((resolve) => server.listen(0, resolve));
   const socket = connect(`http://localhost:${server.address().port}`, {

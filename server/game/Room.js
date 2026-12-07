@@ -242,7 +242,8 @@ export class Room {
 
   // `forfeit` is false for a normal end, or the reason the loser forfeited:
   // 'left' (deliberate leave or Log out) or 'timeout' (rejoin window ran out).
-  // match:end carries `forfeit: true` and that `reason`.
+  // The room does not send match:end itself: it carries each player's saved
+  // stats, so the gateway sends it once the result is saved (workflow.md 3.11).
   end(won, { forfeit = false } = {}) {
     this.phase = PHASES.ENDED;
     this.winner = won;
@@ -254,8 +255,20 @@ export class Room {
       ? { score: { ...this.score }, winner: won, forfeit: true, reason: forfeit }
       : { score: { ...this.score }, winner: won, forfeit: false };
     this.broadcastState();
-    this.broadcast('match:end', { ...this.lastResult, score: { ...this.score } });
-    this.onEnded(won, Boolean(forfeit));
+    this.onEnded(this.summary());
+  }
+
+  // A snapshot of the finished match for stats.service (copies only, so it
+  // stays valid after a rematch or after the room is closed).
+  summary() {
+    return {
+      matchId: this.matchId,
+      ...this.lastResult,
+      score: { ...this.score },
+      seats: { ...this.seats },
+      startedAt: this.startedAt,
+      endedAt: this.endedAt,
+    };
   }
 
   setPhaseTimer(fn, ms) {

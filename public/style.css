@@ -178,3 +178,76 @@ form.inline label {
   font-size: 32px;
   font-weight: 700;
 }
+
+.card.wide {
+  max-width: 560px;
+}
+
+.card h3 {
+  margin: 8px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.rank {
+  color: #f2b84b;
+  font-weight: 600;
+}
+
+.rank:empty {
+  display: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.row button {
+  flex: 1;
+}
+
+table.board {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+table.board th,
+table.board td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #3b5163;
+  text-align: right;
+}
+
+table.board th:nth-child(2),
+table.board td:nth-child(2) {
+  text-align: left;
+}
+
+table.board th {
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+ul.matches {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+
+ul.matches li {
+  padding: 6px 0;
+  border-bottom: 1px solid #3b5163;
+}
+
+ul.matches li.won {
+  color: #a6e3a1;
+}
+
+ul.matches li small {
+  color: #e9eef2;
+}

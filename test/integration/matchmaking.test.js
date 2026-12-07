@@ -7,6 +7,8 @@ import { signToken } from '../../server/auth/token.js';
 
 // Full gateway over real Socket.IO. No MongoDB needed: users are stubbed.
 const SECRET = 'test-secret-'.padEnd(64, 'x');
+// No database here: results are not saved, so match:end has no stats.
+const noSave = async () => null;
 const idOf = (n) => String(n).padStart(24, '0');
 const nameOf = (n) => `User${n}`;
 const loadUser = async (id) => {
@@ -24,7 +26,7 @@ describe('matchmaking and rooms over Socket.IO (gateway/socket.js)', { timeout: 
 
   before(async () => {
     let server;
-    ({ server, io, gateway } = createServer({ jwtSecret: SECRET, isProduction: false, game: GAME }, { loadUser }));
+    ({ server, io, gateway } = createServer({ jwtSecret: SECRET, isProduction: false, game: GAME }, { loadUser, recordResult: noSave }));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
   });
@@ -262,7 +264,7 @@ describe('matchmaking and rooms over Socket.IO (gateway/socket.js)', { timeout: 
     await startCountdown(a, b);
     const end = next(b, 'match:end');
     a.emit('leave');
-    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'left' });
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'left', counted: false, yourStats: null });
     assert.equal(gateway.registry.roomOf(a.userId), null);
     assert.equal(gateway.registry.roomOf(b.userId)?.code, roomCode, 'b stays on the result');
     a.emit('queue:join');

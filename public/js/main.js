@@ -1,4 +1,5 @@
-// M9: screen router (login, register, menu, queue, room, game, result). On
+// M9: screen router (login, register, menu, queue, room, game, result,
+// leaderboard, profile). On
 // every page load it asks the server who is logged in: 200 opens the menu,
 // 401 the login screen. Socket events that matter on every screen (logged
 // out, logged in elsewhere, connection lost) are handled here.
@@ -11,6 +12,8 @@ import { createQueueScreen } from './screens/queue.js';
 import { createRoomScreen } from './screens/room.js';
 import { createGameScreen } from './screens/game.js';
 import { createResultScreen } from './screens/result.js';
+import { createLeaderboardScreen } from './screens/leaderboard.js';
+import { createProfileScreen } from './screens/profile.js';
 
 const loading = document.getElementById('screen-loading');
 let current = null;
@@ -36,6 +39,8 @@ const screens = {
   room: createRoomScreen({ go }),
   game: createGameScreen({ go }),
   result: createResultScreen({ go }),
+  leaderboard: createLeaderboardScreen({ go }),
+  profile: createProfileScreen({ go }),
 };
 
 // Screens that need the socket. After a dropped connection the game and

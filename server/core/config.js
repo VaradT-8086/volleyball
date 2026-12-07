@@ -36,6 +36,14 @@ export const GAME = Object.freeze({
   JWT_TTL: '24h',
 });
 
+// Stats and leaderboard constants (workflow.md 3.11, 3.14, M8).
+export const STATS = Object.freeze({
+  MAX_COUNTED_PER_PAIR_PER_DAY: 5, // anti-farming, per UTC day (3.8)
+  LEADERBOARD_CACHE_MS: 10000, // top list cache
+  LEADERBOARD_MAX_LIMIT: 50,
+  RECORD_TIMEOUT_MS: 2000, // match:end waits at most this long for the save
+});
+
 export class ConfigError extends Error {
   constructor(message) {
     super(message);

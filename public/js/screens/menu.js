@@ -1,14 +1,17 @@
 // M9: menu. Shows who is logged in, Find match, Create private room, Join
 // with code and Log out, plus a one-line notice (e.g. "Your opponent left").
+// Also shows the player's rank, with links to the leaderboard and profile.
 // Opens the shared socket when shown (workflow.md 3.3), unless the last
 // socket was closed because the user logged in elsewhere.
 import { api, errorText } from '../api.js';
 import { closeSocket, emit, getSocket, listen, noticeText } from '../net/socket.js';
+import { rankText, statsLine } from '../shared/format.js';
 
 export function createMenuScreen({ go }) {
   const el = document.getElementById('screen-menu');
   const name = document.getElementById('menu-username');
   const stats = document.getElementById('menu-stats');
+  const rank = document.getElementById('menu-rank');
   const notice = el.querySelector('.notice');
   const error = el.querySelector('.error');
   const find = document.getElementById('menu-find');
@@ -16,6 +19,7 @@ export function createMenuScreen({ go }) {
   const joinForm = document.getElementById('join-form');
   const logout = document.getElementById('menu-logout');
   let off = null;
+  let me = null; // the logged-in username
 
   function clearMessages() {
     notice.textContent = '';
@@ -28,6 +32,10 @@ export function createMenuScreen({ go }) {
   });
 
   create.addEventListener('click', () => go('room'));
+  document.getElementById('menu-leaderboard').addEventListener('click', () => go('leaderboard'));
+  document.getElementById('menu-profile').addEventListener('click', () => {
+    if (me) go('profile', { username: me });
+  });
 
   joinForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -52,9 +60,10 @@ export function createMenuScreen({ go }) {
   });
 
   function fill(user) {
+    me = user.username;
     name.textContent = user.username; // textContent: never parsed as HTML
-    const s = user.stats ?? {};
-    stats.textContent = `Wins ${s.wins ?? 0} · Losses ${s.losses ?? 0} · Matches ${s.matchesPlayed ?? 0}`;
+    stats.textContent = statsLine(user.stats);
+    rank.textContent = 'rank' in user ? rankText(user.rank) : ''; // login has no rank; /me does
   }
 
   // match:found after a successful room:join; errors from room:join.
@@ -81,10 +90,8 @@ export function createMenuScreen({ go }) {
         getSocket();
         subscribe();
       }
-      if (user) {
-        fill(user);
-        return;
-      }
+      // Login gives no rank: always ask /me, which has the latest stats.
+      if (user) fill(user);
       const res = await api.me();
       if (res.ok) fill(res.data);
       else if (res.status === 401) go('login');

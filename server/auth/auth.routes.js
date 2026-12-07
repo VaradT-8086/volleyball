@@ -27,7 +27,14 @@ function requireJson(req, _res, next) {
   return next();
 }
 
-export function createAuthRouter({ jwtSecret, isProduction = false, onLogout = () => {}, now = Date.now }) {
+// `rankOf(stats)` gives the player's leaderboard rank, or null (M8 supplies it).
+export function createAuthRouter({
+  jwtSecret,
+  isProduction = false,
+  onLogout = () => {},
+  now = Date.now,
+  rankOf = async () => null,
+}) {
   if (!jwtSecret) throw new Error('createAuthRouter: jwtSecret is required');
 
   const registerLimit = createLimiter({ ...LIMITS.register, now });
@@ -76,9 +83,9 @@ export function createAuthRouter({ jwtSecret, isProduction = false, onLogout = (
     res.status(204).end();
   });
 
-  router.get('/me', authenticated, (req, res) => {
-    // rank comes with the leaderboard in P5.
-    res.json({ ...toPublic(req.user.doc), rank: null });
+  router.get('/me', authenticated, async (req, res) => {
+    const user = toPublic(req.user.doc);
+    res.json({ ...user, rank: await rankOf(user.stats) });
   });
 
   return router;

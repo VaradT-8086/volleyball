@@ -24,7 +24,7 @@ Open http://localhost:3000. `GET /health` returns `{ "ok": true, "db": "up" }` w
 
 The server reads `.env` on startup and exits with a clear message if `MONGODB_URI` or `JWT_SECRET` is missing.
 
-## Play (P4: online play with reconnect)
+## Play (P5: stats and leaderboard)
 
 Every player needs an account. Opening http://localhost:3000 shows the login screen; use **Register** to create an account (username 3 to 16 letters, digits or `_`; password at least 8 characters). Log in as two **different** accounts: tabs in one browser share the login cookie, so use a normal and a private window, two browsers, or two machines.
 
@@ -42,7 +42,13 @@ During a match:
 - **Leaving on purpose** (Esc → Leave match, **Back to menu**, or Log out) loses the match at once; the other player sees "Your opponent left the match." There is no Play again after a forfeit.
 - **One connection per account:** logging in on another tab or device closes the first one, and the new tab takes over your seat.
 
-Before the match starts or on the result screen, leaving or disconnecting closes the room and sends the other player back to the menu. Results are not saved yet (P5).
+Before the match starts or on the result screen, leaving or disconnecting closes the room and sends the other player back to the menu.
+
+### Stats and leaderboard
+
+Every match with at least one point played is saved, forfeits included (the player who left gets the loss). The result screen shows your new wins, losses and rank; the menu shows "You are #N". **Leaderboard** ranks every player with at least one counted match by wins, then win rate, then fewer matches; click a name for that player's profile and recent matches. Only the first 5 matches per day (UTC) between the same two accounts count toward stats; later ones are saved but marked "not counted".
+
+Saving uses a MongoDB transaction, so the database must be Atlas or a replica set (a standalone local `mongod` cannot save results).
 
 The game draws positions 100 ms behind the server and blends between updates, so movement stays smooth on slower connections. Your round-trip time (ping) is shown in the top-left corner.
 

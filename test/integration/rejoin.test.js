@@ -8,6 +8,8 @@ import { signToken } from '../../server/auth/token.js';
 // Disconnect, rejoin and forfeit over real Socket.IO (workflow.md 3.10).
 // Short rejoin window and countdown so the tests run fast; users are stubbed.
 const SECRET = 'test-secret-'.padEnd(64, 'x');
+// No database here: results are not saved, so match:end has no stats.
+const noSave = async () => null;
 const C = { ...GAME, REJOIN_WINDOW_MS: 800, COUNTDOWN_MS: 1000 };
 const idOf = (n) => String(n).padStart(24, '0');
 const nameOf = (n) => `Rejoin${n}`;
@@ -26,7 +28,7 @@ describe('disconnect, rejoin and forfeit (workflow.md 3.10)', { timeout: 60_000 
 
   before(async () => {
     let server;
-    ({ server, io, gateway } = createServer({ jwtSecret: SECRET, isProduction: false, game: C }, { loadUser }));
+    ({ server, io, gateway } = createServer({ jwtSecret: SECRET, isProduction: false, game: C }, { loadUser, recordResult: noSave }));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
   });
@@ -140,11 +142,11 @@ describe('disconnect, rejoin and forfeit (workflow.md 3.10)', { timeout: 60_000 
     const { a, b, fb, entry } = await match();
     const end = next(b, 'match:end', () => true, 3000);
     a.disconnect();
-    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'timeout' });
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'timeout', counted: false, yourStats: null });
 
     const a2 = await player(a.n, ['match:found', 'match:end']);
     await a2.waits['match:found'];
-    assert.deepEqual(await a2.waits['match:end'], { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'timeout' });
+    assert.deepEqual(await a2.waits['match:end'], { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'timeout', counted: false, yourStats: null });
     assert.equal(entry.room.phase, 'ended');
 
     // The loser pressing Back to menu only detaches them: the winner stays.
@@ -162,7 +164,7 @@ describe('disconnect, rejoin and forfeit (workflow.md 3.10)', { timeout: 60_000 
     const { a, b, fb, entry } = await match();
     const end = next(b, 'match:end');
     a.emit('leave');
-    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'left' });
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'left', counted: false, yourStats: null });
     const bClosed = none(b, 'room:closed', 400);
     a.disconnect();
     assert.equal(await bClosed, true);

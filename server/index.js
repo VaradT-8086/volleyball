@@ -14,14 +14,20 @@ import { applySecurity } from './core/security.js';
 import { createAuthRouter } from './auth/auth.routes.js';
 import { createSocketAuth, disconnectUserSockets } from './gateway/authMiddleware.js';
 import { attachGateway } from './gateway/socket.js';
+import { recordMatch } from './stats/stats.service.js';
+import { Match } from './stats/match.model.js';
+import { User } from './auth/user.model.js';
+import { createLeaderboard } from './leaderboard/leaderboard.service.js';
+import { createLeaderboardRouter } from './leaderboard/leaderboard.routes.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
-export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
+export function createApp({ jwtSecret, isProduction = false, onLogout, leaderboard = createLeaderboard() } = {}) {
   const app = express();
   applySecurity(app, { isProduction });
 
-  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout }));
+  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout, rankOf: leaderboard.rankOf }));
+  app.use('/api', createLeaderboardRouter({ leaderboard }));
 
   app.get('/health', (_req, res) => {
     const up = isDbUp();
@@ -35,14 +41,40 @@ export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
   return app;
 }
 
+// Saves a finished match (M7) and gives each player's new stats and rank
+// for match:end. A counted match clears the leaderboard cache.
+export function createSaveResult(leaderboard) {
+  return async (match) => {
+    const { counted, stats } = await recordMatch(match);
+    if (counted) leaderboard.invalidate();
+    const withRank = {};
+    for (const [userId, s] of Object.entries(stats)) withRank[userId] = { ...s, rank: await leaderboard.rankOf(s) };
+    return { counted, stats: withRank };
+  };
+}
+
+// Creates the collections and builds their indexes (the unique username and
+// matchId indexes among them) before the server accepts anyone, so the first
+// save is not slowed down and duplicates are always blocked.
+export async function prepareCollections() {
+  const startedAt = Date.now();
+  await Promise.all([User.init(), Match.init()]);
+  logger.info(`Collections and indexes ready in ${Date.now() - startedAt} ms`);
+}
+
 // App, HTTP server and Socket.IO wired together, not yet listening.
-// `loadUser`, `roomOptions` and `registryOptions` are for tests.
-export function createServer(config, { loadUser, roomOptions, registryOptions } = {}) {
+// `loadUser`, `roomOptions`, `registryOptions`, `recordResult` and
+// `recordTimeoutMs` are for tests; by default results are saved to MongoDB.
+export function createServer(
+  config,
+  { loadUser, roomOptions, registryOptions, recordResult, recordTimeoutMs, leaderboard = createLeaderboard() } = {},
+) {
   let io = null;
   let gateway = null;
   const app = createApp({
     jwtSecret: config.jwtSecret,
     isProduction: config.isProduction,
+    leaderboard,
     // Log out is a deliberate leave: a match in progress is forfeited, not paused.
     onLogout: (userId) => {
       gateway?.leave(userId);
@@ -54,13 +86,21 @@ export function createServer(config, { loadUser, roomOptions, registryOptions } 
   io = new Server(server, { maxHttpBufferSize: 1024 });
   io.engine.use(cookieParser());
   io.use(createSocketAuth({ jwtSecret: config.jwtSecret, ...(loadUser && { loadUser }) }));
-  gateway = attachGateway(io, { C: config.game, roomOptions, registryOptions, lagMs: config.simLagMs ?? 0 });
+  gateway = attachGateway(io, {
+    C: config.game,
+    roomOptions,
+    registryOptions,
+    lagMs: config.simLagMs ?? 0,
+    recordResult: recordResult ?? createSaveResult(leaderboard),
+    ...(recordTimeoutMs !== undefined && { recordTimeoutMs }),
+  });
   return { app, server, io, gateway };
 }
 
 export async function start() {
   const config = loadConfig();
   await connectDb(config.mongodbUri);
+  await prepareCollections();
 
   const { app, server, io, gateway } = createServer(config);
 
@@ -77,6 +117,7 @@ export async function start() {
     try {
       gateway.dispose();
       await io.close(); // also closes the HTTP server
+      await gateway.flush(); // let match saves still running finish
       await disconnectDb();
       process.exit(0);
     } catch (err) {
