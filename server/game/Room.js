@@ -87,30 +87,6 @@ export class Room {
     return true;
   }
 
-  // P1 offline room only (removed with it in P3): first free seat, left before right. Returns the side or null if full.
-  addPlayer(id) {
-    const existing = this.sideOf(id);
-    if (existing) return existing;
-    const side = SIDES.find((s) => this.seats[s] === null);
-    if (!side) return null;
-    this.seats[side] = id;
-    this.broadcastState();
-    return side;
-  }
-
-  // P1 offline room only (removed with it in P3). No `paused` phase (that is P4): anyone leaving resets the match.
-  // If nothing had started yet, the remaining player stays ready.
-  removePlayer(id) {
-    const side = this.sideOf(id);
-    if (!side) return;
-    this.seats[side] = null;
-    const other = side === 'left' ? 'right' : 'left';
-    const keepReady = this.phase === PHASES.WAITING_READY && this.readySides.has(other);
-    this.reset();
-    if (keepReady) this.readySides.add(other);
-    this.broadcastState();
-  }
-
   // Only in waiting_ready, so never before the opponent is seated. The
   // countdown starts once both players are ready.
   ready(id) {

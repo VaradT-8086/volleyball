@@ -60,8 +60,7 @@ const keys = (k = {}) => ({ seq: 1, left: false, right: false, jump: false, ...k
 // Two players seated, both ready, countdown finished.
 function playing(opts) {
   const ctx = setup(opts);
-  ctx.room.addPlayer('a');
-  ctx.room.addPlayer('b');
+  ctx.room.seatPlayers('a', 'b');
   ctx.room.ready('a');
   ctx.room.ready('b');
   ctx.timers.fireAll();
@@ -86,40 +85,17 @@ describe('Room', () => {
     ctx = setup();
   });
 
-  test('seats left then right; a third player is rejected', () => {
-    assert.equal(ctx.room.addPlayer('a'), 'left');
-    assert.equal(ctx.room.addPlayer('b'), 'right');
-    assert.equal(ctx.room.addPlayer('c'), null);
-    assert.equal(ctx.room.addPlayer('a'), 'left', 'same id keeps its seat');
-  });
-
-  test('ready counts only in waiting_ready; countdown needs both seats ready', () => {
-    ctx.room.addPlayer('a');
+  test('ready in countdown is ignored', () => {
+    ctx.room.seatPlayers('a', 'b');
     ctx.room.ready('a');
-    ctx.room.ready('a');
-    ctx.room.ready('stranger');
-    assert.equal(ctx.room.phase, PHASES.WAITING_READY);
-    ctx.room.addPlayer('b');
-    assert.equal(ctx.room.phase, PHASES.WAITING_READY);
     ctx.room.ready('b');
-    assert.equal(ctx.room.phase, PHASES.COUNTDOWN, 'a stayed ready while alone');
-    ctx.room.ready('b');
-    assert.equal(ctx.timers.pending.length, 1, 'ready in countdown is ignored');
-  });
-
-  test('an opponent leaving before the start keeps the other player ready', () => {
-    ctx.room.addPlayer('a');
-    ctx.room.addPlayer('b');
-    ctx.room.ready('a');
-    ctx.room.removePlayer('b');
-    ctx.room.addPlayer('c');
-    ctx.room.ready('c');
     assert.equal(ctx.room.phase, PHASES.COUNTDOWN);
+    ctx.room.ready('b');
+    assert.equal(ctx.timers.pending.length, 1);
   });
 
   test('both ready: countdown event, loop starts, then playing after 3 s', () => {
-    ctx.room.addPlayer('a');
-    ctx.room.addPlayer('b');
+    ctx.room.seatPlayers('a', 'b');
     ctx.room.ready('a');
     ctx.room.ready('b');
     assert.deepEqual(ctx.last('countdown'), { seconds: 3 });
@@ -139,8 +115,7 @@ describe('Room', () => {
   });
 
   test('input is ignored before the countdown and from strangers', () => {
-    ctx.room.addPlayer('a');
-    ctx.room.addPlayer('b');
+    ctx.room.seatPlayers('a', 'b');
     ctx.room.setInput('a', keys({ right: true, seq: 5 }));
     assert.deepEqual(ctx.room.inputs.left, { left: false, right: false, jump: false });
     assert.equal(ctx.room.ack.left, 0);
@@ -211,19 +186,6 @@ describe('Room', () => {
     p.loop().tick();
     assert.deepEqual(p.room.score, { left: 10, right: 11 });
     assert.equal(p.room.phase, PHASES.POINT_PAUSE);
-  });
-
-  test('a player leaving resets the room and keeps the other player', () => {
-    const p = playing();
-    p.room.score = { left: 4, right: 2 };
-    p.room.removePlayer('a');
-    assert.equal(p.room.phase, PHASES.WAITING_READY);
-    assert.deepEqual(p.room.score, { left: 0, right: 0 });
-    assert.equal(p.loop().running, false);
-    assert.equal(p.timers.pending.length, 0);
-    assert.equal(p.room.sideOf('b'), 'right');
-    assert.equal(p.room.addPlayer('c'), 'left');
-    assert.equal(p.last('state').phase, PHASES.WAITING_READY);
   });
 });
 

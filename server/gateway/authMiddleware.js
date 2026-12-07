@@ -1,7 +1,7 @@
 // M3 (first version, P2): only logged-in sockets get in. Reads the `token`
 // cookie from the handshake (the browser sends it automatically, same origin),
-// verifies the JWT and loads the user. The P3 gateway adds presence, schemas,
-// rate limits and strikes on top of this.
+// verifies the JWT and loads the user. gateway/socket.js adds presence and
+// schemas on top of this (P6: rate limits and strikes).
 import { verifyToken } from '../auth/token.js';
 import { getUserById } from '../auth/auth.service.js';
 
@@ -15,7 +15,13 @@ export function createSocketAuth({ jwtSecret, loadUser = getUserById }) {
       if (!claims) return next(new Error('unauthorized'));
       const user = await loadUser(claims.id);
       if (!user) return next(new Error('unauthorized'));
-      socket.data.user = { id: String(user._id), username: user.username };
+      // wins/losses are shown to the opponent in match:found (as of connect).
+      socket.data.user = {
+        id: String(user._id),
+        username: user.username,
+        wins: user.stats?.wins ?? 0,
+        losses: user.stats?.losses ?? 0,
+      };
       return next();
     } catch {
       return next(new Error('unauthorized'));
