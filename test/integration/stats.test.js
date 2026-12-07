@@ -45,8 +45,7 @@ describe('stats.service.recordMatch (workflow.md 3.11)', { timeout: 180_000 }, (
   let n = 0;
 
   before(async () => {
-    rs = await startReplSet();
-    await Promise.all([User.init(), Match.init()]);
+    rs = await startReplSet(); // also builds the User and Match indexes
   });
 
   after(async () => {

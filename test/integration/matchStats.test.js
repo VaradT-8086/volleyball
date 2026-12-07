@@ -13,6 +13,8 @@ import { Match } from '../../server/stats/match.model.js';
 // server's room directly; the client never sends results.
 const SECRET = 'test-secret-'.padEnd(64, 'x');
 const C = { ...GAME, COUNTDOWN_MS: 300, REJOIN_WINDOW_MS: 800 };
+// Generous: these tests check what is saved; recordTimeout.test.js covers the 2 s timeout.
+const RECORD_TIMEOUT_MS = 10_000;
 
 describe('match results are saved and sent with match:end', { timeout: 180_000 }, () => {
   let rs;
@@ -24,9 +26,11 @@ describe('match results are saved and sent with match:end', { timeout: 180_000 }
 
   before(async () => {
     rs = await startReplSet();
-    await Promise.all([User.init(), Match.init()]);
     let server;
-    ({ server, io, gateway } = createServer({ jwtSecret: SECRET, isProduction: false, game: C }));
+    ({ server, io, gateway } = createServer(
+      { jwtSecret: SECRET, isProduction: false, game: C },
+      { recordTimeoutMs: RECORD_TIMEOUT_MS },
+    ));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
   });
@@ -109,8 +113,10 @@ describe('match results are saved and sent with match:end', { timeout: 180_000 }
     const { a, b, fa, ua, ub, entry } = await match();
     const matchId = entry.room.matchId;
     const ends = [next(a, 'match:end'), next(b, 'match:end')];
-    entry.room.score = { left: 10, right: 3 };
-    entry.room.scorePoint(fa.side); // a reaches 11
+    // Sides are random: give a's side the 10, whichever it is.
+    entry.room.score = { left: 3, right: 3 };
+    entry.room.score[fa.side] = 10;
+    entry.room.scorePoint(fa.side); // a reaches 11-3
     const [endA, endB] = await Promise.all(ends);
 
     assert.equal(endA.counted, true);

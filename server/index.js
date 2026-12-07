@@ -15,6 +15,8 @@ import { createAuthRouter } from './auth/auth.routes.js';
 import { createSocketAuth, disconnectUserSockets } from './gateway/authMiddleware.js';
 import { attachGateway } from './gateway/socket.js';
 import { recordMatch } from './stats/stats.service.js';
+import { Match } from './stats/match.model.js';
+import { User } from './auth/user.model.js';
 import { createLeaderboard } from './leaderboard/leaderboard.service.js';
 import { createLeaderboardRouter } from './leaderboard/leaderboard.routes.js';
 
@@ -49,6 +51,15 @@ export function createSaveResult(leaderboard) {
     for (const [userId, s] of Object.entries(stats)) withRank[userId] = { ...s, rank: await leaderboard.rankOf(s) };
     return { counted, stats: withRank };
   };
+}
+
+// Creates the collections and builds their indexes (the unique username and
+// matchId indexes among them) before the server accepts anyone, so the first
+// save is not slowed down and duplicates are always blocked.
+export async function prepareCollections() {
+  const startedAt = Date.now();
+  await Promise.all([User.init(), Match.init()]);
+  logger.info(`Collections and indexes ready in ${Date.now() - startedAt} ms`);
 }
 
 // App, HTTP server and Socket.IO wired together, not yet listening.
@@ -89,6 +100,7 @@ export function createServer(
 export async function start() {
   const config = loadConfig();
   await connectDb(config.mongodbUri);
+  await prepareCollections();
 
   const { app, server, io, gateway } = createServer(config);
 

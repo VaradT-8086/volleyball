@@ -62,8 +62,7 @@ describe('leaderboard API (workflow.md 4.3)', { timeout: 180_000 }, () => {
   const get = (path) => request(app).get(path).then(track);
 
   before(async () => {
-    rs = await startReplSet();
-    await Promise.all([User.init(), Match.init()]);
+    rs = await startReplSet(); // also builds the User and Match indexes
   });
 
   after(async () => {
