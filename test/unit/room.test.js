@@ -392,6 +392,38 @@ describe('Room (P4: pause, rejoin, forfeit)', () => {
     assert.equal(p.room.phase, PHASES.PLAYING);
   });
 
+  test('seq must increase: replays and old seqs are dropped (workflow.md 3.8)', () => {
+    const p = live();
+    assert.equal(p.room.setInput('a', keys({ right: true, seq: 5 })), true);
+    assert.equal(p.room.setInput('a', keys({ left: true, seq: 5 })), false, 'replay');
+    assert.equal(p.room.setInput('a', keys({ left: true, seq: 3 })), false, 'old');
+    assert.equal(p.room.setInput('a', keys({ left: true, seq: 0 })), false);
+    assert.deepEqual(p.room.inputs.left, { left: false, right: true, jump: false });
+    assert.equal(p.room.ack.left, 5);
+    assert.equal(p.room.setInput('a', keys({ jump: true, seq: 6 })), true);
+    assert.equal(p.room.ack.left, 6);
+    assert.equal(p.room.setInput('b', keys({ left: true, seq: 1 })), true, 'each side has its own count');
+  });
+
+  test('the seq count starts again on rejoin and on a rematch', () => {
+    const p = live();
+    p.room.setInput('a', keys({ seq: 40 }));
+    p.room.disconnect('a');
+    p.room.rejoin('a');
+    assert.equal(p.room.setInput('a', keys({ right: true, seq: 1 })), true, 'the rejoined client counts from 0');
+
+    const r = live();
+    r.room.setInput('a', keys({ seq: 70 }));
+    r.room.score = { left: 10, right: 0 };
+    dropBallOn(r.room, 'right');
+    r.loop().tick();
+    assert.equal(r.room.phase, PHASES.ENDED);
+    r.room.rematch('a');
+    r.room.rematch('b');
+    assert.equal(r.room.phase, PHASES.COUNTDOWN);
+    assert.equal(r.room.setInput('a', keys({ right: true, seq: 1 })), true, 'a new match counts from 0');
+  });
+
   test('a pause during point_pause still gives the owed serve on resume', () => {
     const p = live();
     dropBallOn(p.room, 'left');

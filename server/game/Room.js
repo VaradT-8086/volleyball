@@ -118,11 +118,16 @@ export class Room {
   }
 
   // Only the three key booleans are kept; any other field is ignored.
+  // `seq` must be greater than the last accepted one: replays and old
+  // messages are dropped (workflow.md 3.8). The count starts again at 0 for a
+  // new match (reset) and when the player rejoins.
   setInput(id, input) {
     const side = this.sideOf(id);
-    if (!side || !INPUT_PHASES.has(this.phase)) return;
+    if (!side || !INPUT_PHASES.has(this.phase)) return false;
+    if (input.seq <= this.ack[side]) return false;
     this.inputs[side] = { left: input.left, right: input.right, jump: input.jump };
     this.ack[side] = input.seq;
+    return true;
   }
 
   // Play again (workflow.md 3.11, 3.12): once both players ask, a new match
