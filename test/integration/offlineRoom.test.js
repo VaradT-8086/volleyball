@@ -1,22 +1,31 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import http from 'node:http';
-import { Server } from 'socket.io';
 import { io as connect } from 'socket.io-client';
-import { attachOfflineRoom } from '../../server/game/offlineRoom.js';
+import { createServer } from '../../server/index.js';
+import { GAME } from '../../server/core/config.js';
+import { signToken } from '../../server/auth/token.js';
 
-// No MongoDB needed: P1's room never touches the database.
-describe('hard-coded offline room over Socket.IO', { timeout: 30_000 }, () => {
-  let server;
+// No MongoDB needed: users are stubbed, and the room never touches the database.
+const SECRET = 'test-secret-'.padEnd(64, 'x');
+const USERS = new Map([
+  ['000000000000000000000001', { _id: '000000000000000000000001', username: 'Alice' }],
+  ['000000000000000000000002', { _id: '000000000000000000000002', username: 'Bob' }],
+  ['000000000000000000000003', { _id: '000000000000000000000003', username: 'Carol' }],
+]);
+const cookieFor = (id) => `token=${signToken({ id, username: USERS.get(id).username }, SECRET)}`;
+
+describe('hard-coded offline room over Socket.IO (logged in)', { timeout: 30_000 }, () => {
   let io;
   let room;
   let url;
   const clients = [];
 
   before(async () => {
-    server = http.createServer();
-    io = new Server(server, { maxHttpBufferSize: 1024 });
-    room = attachOfflineRoom(io);
+    let server;
+    ({ server, io, room } = createServer(
+      { jwtSecret: SECRET, isProduction: false, game: GAME },
+      { loadUser: async (id) => USERS.get(id) ?? null },
+    ));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
   });
@@ -27,8 +36,13 @@ describe('hard-coded offline room over Socket.IO', { timeout: 30_000 }, () => {
     await io.close();
   });
 
-  function client() {
-    const c = connect(url, { transports: ['websocket'], forceNew: true, reconnection: false });
+  function client(cookie) {
+    const c = connect(url, {
+      transports: ['websocket'],
+      forceNew: true,
+      reconnection: false,
+      ...(cookie && { extraHeaders: { cookie } }),
+    });
     clients.push(c);
     return c;
   }
@@ -52,17 +66,23 @@ describe('hard-coded offline room over Socket.IO', { timeout: 30_000 }, () => {
   let a;
   let b;
 
-  test('first two sockets get left and right', async () => {
-    a = client();
+  test('a socket without a login cookie is refused and takes no seat', async () => {
+    const err = await next(client(), 'connect_error');
+    assert.equal(err.message, 'unauthorized');
+    assert.equal(room.playerCount, 0);
+  });
+
+  test('first two logged-in sockets get left and right', async () => {
+    a = client(cookieFor('000000000000000000000001'));
     const helloA = await next(a, 'hello');
-    b = client();
+    b = client(cookieFor('000000000000000000000002'));
     const helloB = await next(b, 'hello');
-    assert.deepEqual(helloA, { side: 'left' });
-    assert.deepEqual(helloB, { side: 'right' });
+    assert.deepEqual(helloA, { side: 'left', username: 'Alice' });
+    assert.deepEqual(helloB, { side: 'right', username: 'Bob' });
   });
 
   test('a third socket is refused with room_full', async () => {
-    const c = client();
+    const c = client(cookieFor('000000000000000000000003'));
     const [err] = await Promise.all([next(c, 'error'), next(c, 'disconnect')]);
     assert.deepEqual(err, { code: 'room_full' });
   });

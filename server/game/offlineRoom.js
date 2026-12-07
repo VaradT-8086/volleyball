@@ -1,6 +1,7 @@
-// P1 only: one hard-coded room for the first two sockets, with no login yet.
-// The M3 gateway (P3) replaces this file; gateway/schemas.js then owns the
-// input shape check. Side, room and player always come from the server's own
+// P1/P2: one hard-coded room for the first two sockets. Since P2 every socket
+// is logged in (gateway/authMiddleware.js runs first, so socket.data.user is
+// set). The M3 gateway and matchmaking (P3) replace this file;
+// gateway/schemas.js then owns the input shape check. Side, room and player always come from the server's own
 // records, never from a message.
 import { GAME } from '../core/config.js';
 import { Room } from './Room.js';
@@ -39,7 +40,7 @@ export function attachOfflineRoom(io, { C = GAME, roomOptions = {} } = {}) {
       socket.disconnect(true);
       return;
     }
-    socket.emit('hello', { side });
+    socket.emit('hello', { side, username: socket.data.user?.username ?? null });
 
     socket.on('ready', () => room.ready(socket.id));
     socket.on('input', (msg) => {
