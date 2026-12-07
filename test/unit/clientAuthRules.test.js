@@ -17,3 +17,12 @@ test('client checks agree with the server on sample inputs', () => {
   const passwords = ['1234567', '12345678', 'x'.repeat(72), 'x'.repeat(73), '€'.repeat(24), '€'.repeat(25)];
   for (const p of passwords) assert.equal(client.passwordProblem(p) === null, server.validatePassword(p), p);
 });
+
+test('the change-password form checks', () => {
+  const ok = { current: 'old password', next: 'new password', confirm: 'new password' };
+  assert.equal(client.passwordChangeProblem(ok), null);
+  assert.match(client.passwordChangeProblem({ ...ok, current: '' }), /current password/);
+  assert.match(client.passwordChangeProblem({ ...ok, next: 'short', confirm: 'short' }), /^New password must be at least 8/);
+  assert.match(client.passwordChangeProblem({ ...ok, confirm: 'other password' }), /do not match/);
+  assert.match(client.passwordChangeProblem({ ...ok, next: ok.current, confirm: ok.current }), /different/);
+});

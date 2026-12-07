@@ -241,7 +241,7 @@ describe('leaderboard API (workflow.md 4.3)', { timeout: 180_000 }, () => {
     };
     const delta = await me('Delta');
     assert.equal(delta.status, 200);
-    assert.deepEqual(delta.body, { username: 'Delta', stats: stats(3, 3), rank: 3 });
+    assert.deepEqual(delta.body, { username: 'Delta', stats: stats(3, 3), mustChangePassword: false, rank: 3 });
     assert.equal((await me('Golf')).body.rank, 7);
     assert.equal((await me('Hotel')).body.rank, null);
   });

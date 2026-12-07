@@ -7,9 +7,11 @@ const SECRET = 'a'.repeat(64);
 const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
 
 describe('JWT helpers', () => {
-  test('round trip gives { id, username }; HS256 with a 24 h expiry', () => {
-    const token = signToken({ id: 'abc123', username: 'Bob' }, SECRET);
-    assert.deepEqual(verifyToken(token, SECRET), { id: 'abc123', username: 'Bob' });
+  test('round trip gives { id, username, version }; HS256 with a 24 h expiry', () => {
+    const token = signToken({ id: 'abc123', username: 'Bob', version: 3 }, SECRET);
+    assert.deepEqual(verifyToken(token, SECRET), { id: 'abc123', username: 'Bob', version: 3 });
+    const v0 = signToken({ id: 'abc123', username: 'Bob' }, SECRET);
+    assert.equal(verifyToken(v0, SECRET).version, 0, 'version defaults to 0');
     const { header, payload } = jwt.decode(token, { complete: true });
     assert.equal(header.alg, 'HS256');
     assert.equal(payload.exp - payload.iat, 24 * 60 * 60);
@@ -48,9 +50,16 @@ describe('JWT helpers', () => {
 
   test('wrong payload shape and garbage are rejected', () => {
     assert.equal(verifyToken(jwt.sign({ username: 'Bob' }, SECRET), SECRET), null);
-    assert.equal(verifyToken(jwt.sign({ sub: 'abc', username: 5 }, SECRET), SECRET), null);
+    assert.equal(verifyToken(jwt.sign({ sub: 'abc', username: 5, ver: 0 }, SECRET), SECRET), null);
     for (const bad of [undefined, null, '', 'x', 'a.b.c', 42, 'x'.repeat(5000)]) {
       assert.equal(verifyToken(bad, SECRET), null);
+    }
+  });
+
+  test('a token without a valid version is rejected (tokens from before P5.5)', () => {
+    for (const ver of [undefined, -1, 1.5, '0', null, 2 ** 60]) {
+      const token = jwt.sign({ sub: 'abc', username: 'Bob', ...(ver !== undefined && { ver }) }, SECRET);
+      assert.equal(verifyToken(token, SECRET), null, String(ver));
     }
   });
 });

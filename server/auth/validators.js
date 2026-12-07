@@ -42,3 +42,23 @@ export function parseCredentials(body, { checkRules = true } = {}) {
   if (checkRules && !(validateUsername(username) && validatePassword(password))) throw bad();
   return { username, password };
 }
+
+// Body must be a plain object with exactly these keys, each a string (at most
+// 1024 characters). Throws AppError('invalid_input', 400) otherwise.
+function exactStrings(body, keys) {
+  const bad = () => new AppError('invalid_input', 400);
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw bad();
+  if (Object.getPrototypeOf(body) !== Object.prototype) throw bad();
+  const got = Object.keys(body).sort();
+  const want = [...keys].sort();
+  if (got.length !== want.length || got.some((k, i) => k !== want[i])) throw bad();
+  if (keys.some((k) => typeof body[k] !== 'string' || body[k].length > 1024)) throw bad();
+  return Object.fromEntries(keys.map((k) => [k, body[k]]));
+}
+
+// POST /api/auth/change-password: exactly { currentPassword, newPassword }.
+// The new password's rules are checked after the current one (the route).
+export const parsePasswordChange = (body) => exactStrings(body, ['currentPassword', 'newPassword']);
+
+// DELETE /api/auth/account: exactly { password }.
+export const parsePasswordBody = (body) => exactStrings(body, ['password']);

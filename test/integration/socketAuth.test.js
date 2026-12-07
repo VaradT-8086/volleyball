@@ -96,6 +96,19 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
     await assertRejected(cookie);
   });
 
+  test('a token with an older version is rejected', async () => {
+    // Created directly: the register route allows only 5 per hour per IP.
+    const user = await User.create({ username: 'Old_token', passwordHash: 'x'.repeat(60), tokenVersion: 1 });
+    await assertRejected(`token=${signToken({ id: user._id, username: 'Old_token', version: 0 }, SECRET)}`);
+  });
+
+  test('a session that must change its password is refused with password_change_required', async () => {
+    const user = await User.create({ username: 'Must_change', passwordHash: 'x'.repeat(60), mustChangePassword: true });
+    const err = await once(client(`token=${signToken({ id: user._id, username: 'Must_change' }, SECRET)}`), 'connect_error');
+    assert.equal(err.message, 'password_change_required');
+    assert.equal(gateway.presence.size, 0);
+  });
+
   test('a logged-in socket connects and is registered; logout closes it', async () => {
     const cookie = await register('Player_one');
     const socket = client(cookie);

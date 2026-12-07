@@ -1,5 +1,6 @@
 // M9: login screen.
 import { api, errorText } from '../api.js';
+import { setMe } from '../session.js';
 
 export function createLoginScreen({ go }) {
   const el = document.getElementById('screen-login');
@@ -19,8 +20,14 @@ export function createLoginScreen({ go }) {
     error.textContent = '';
     const res = await api.login(username, password);
     submit.disabled = false;
-    if (res.ok) go('menu', { user: res.data });
-    else error.textContent = errorText(res);
+    if (!res.ok) {
+      error.textContent = errorText(res);
+      return;
+    }
+    setMe(res.data);
+    // After an admin reset the only thing to do is choose a new password.
+    if (res.data.mustChangePassword) go('password', { forced: true });
+    else go('menu', { user: res.data });
   });
 
   return {

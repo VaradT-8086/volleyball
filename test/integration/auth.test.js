@@ -114,12 +114,13 @@ describe('accounts and login (/api/auth)', { timeout: 180_000 }, () => {
       await post(newApp(), '/api/auth/register', { username: 'Carol', password: PASSWORD });
     });
 
-    test('correct password: 200 { username, stats } and a cookie; case-insensitive username', async () => {
+    test('correct password: 200 { username, stats, mustChangePassword } and a cookie; case-insensitive username', async () => {
       const res = await post(newApp(), '/api/auth/login', { username: 'CAROL', password: PASSWORD });
       assert.equal(res.status, 200);
       assert.deepEqual(res.body, {
         username: 'Carol',
         stats: { wins: 0, losses: 0, matchesPlayed: 0, pointsFor: 0, pointsAgainst: 0 },
+        mustChangePassword: false,
       });
       assert.ok(tokenCookie(res));
       const user = await User.findOne({ usernameLower: 'carol' });
@@ -207,12 +208,13 @@ describe('accounts and login (/api/auth)', { timeout: 180_000 }, () => {
       assert.deepEqual(res.body, { error: 'unauthorized' });
     });
 
-    test('/me with the cookie returns { username, stats, rank: null }', async () => {
+    test('/me with the cookie returns { username, stats, mustChangePassword, rank: null }', async () => {
       const res = await getMe(app, cookie);
       assert.equal(res.status, 200);
       assert.deepEqual(res.body, {
         username: 'Erin',
         stats: { wins: 0, losses: 0, matchesPlayed: 0, pointsFor: 0, pointsAgainst: 0 },
+        mustChangePassword: false,
         rank: null,
       });
     });
@@ -234,14 +236,28 @@ describe('accounts and login (/api/auth)', { timeout: 180_000 }, () => {
       assert.equal((await getMe(app, goneCookie)).status, 401);
     });
 
+    test('a token with an older version is rejected (password changed or reset)', async () => {
+      const res = await post(app, '/api/auth/register', { username: 'Versioned', password: PASSWORD });
+      const old = cookiePair(res);
+      assert.equal((await getMe(app, old)).status, 200);
+      const user = await User.findOneAndUpdate(
+        { usernameLower: 'versioned' },
+        { $inc: { tokenVersion: 1 } },
+        { returnDocument: 'after' },
+      );
+      assert.equal((await getMe(app, old)).status, 401);
+      const fresh = `token=${signToken({ id: user._id, username: 'Versioned', version: 1 }, SECRET)}`;
+      assert.equal((await getMe(app, fresh)).status, 200);
+    });
+
     test('logout needs a login', async () => {
       const res = await post(app, '/api/auth/logout', {});
       assert.equal(res.status, 401);
     });
 
-    test('logout returns 204, clears the cookie and calls onLogout', async () => {
+    test('logout returns 204, clears the cookie and calls endSessions', async () => {
       const calls = [];
-      const withHook = newApp({ onLogout: (id) => calls.push(id) });
+      const withHook = newApp({ endSessions: async (id) => calls.push(id) });
       const res = await request(withHook)
         .post('/api/auth/logout')
         .set('Content-Type', 'application/json')

@@ -104,6 +104,7 @@
 
     <section id="screen-profile" class="screen card wide" hidden>
       <h2 id="profile-username"></h2>
+      <p id="profile-notice" class="notice" role="status"></p>
       <p id="profile-rank" class="rank"></p>
       <p id="profile-stats" class="muted"></p>
       <p id="profile-joined" class="muted"></p>
@@ -111,7 +112,39 @@
       <ul id="profile-matches" class="matches"></ul>
       <p id="profile-empty" class="muted" hidden>No matches yet.</p>
       <p class="error" role="alert"></p>
+      <div id="profile-own" class="row" hidden>
+        <button type="button" id="profile-change-password" class="secondary">Change password</button>
+        <button type="button" id="profile-delete" class="danger">Delete account</button>
+      </div>
       <button type="button" id="profile-back" class="secondary">Back</button>
+    </section>
+
+    <dialog id="delete-dialog" class="card" aria-labelledby="delete-title">
+      <h2 id="delete-title">Delete your account?</h2>
+      <p class="muted">Your account, stats and rank are deleted for good. Saved matches keep your name. This cannot be undone.</p>
+      <form id="delete-form" novalidate>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <p class="error" role="alert"></p>
+        <div class="row">
+          <button type="button" id="delete-cancel" class="secondary">Cancel</button>
+          <button type="submit" id="delete-confirm" class="danger">Delete my account</button>
+        </div>
+      </form>
+    </dialog>
+
+    <section id="screen-password" class="screen card" hidden>
+      <h2 id="password-title">Change password</h2>
+      <p id="password-intro" class="muted"></p>
+      <form id="password-form" novalidate>
+        <label><span id="password-current-label">Current password</span> <input name="current" type="password" autocomplete="current-password" required></label>
+        <label>New password <input name="next" type="password" autocomplete="new-password" required></label>
+        <small>At least 8 characters</small>
+        <label>Confirm new password <input name="confirm" type="password" autocomplete="new-password" required></label>
+        <p class="error" role="alert"></p>
+        <button type="submit">Save new password</button>
+      </form>
+      <button type="button" id="password-back" class="secondary">Back</button>
+      <button type="button" id="password-logout" class="link" hidden>Log out</button>
     </section>
 
     <section id="screen-game" class="screen" hidden>

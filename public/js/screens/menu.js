@@ -4,6 +4,7 @@
 // Opens the shared socket when shown (workflow.md 3.3), unless the last
 // socket was closed because the user logged in elsewhere.
 import { api, errorText } from '../api.js';
+import { setMe } from '../session.js';
 import { closeSocket, emit, getSocket, listen, noticeText } from '../net/socket.js';
 import { rankText, statsLine } from '../shared/format.js';
 
@@ -55,7 +56,10 @@ export function createMenuScreen({ go }) {
     const res = await api.logout();
     logout.disabled = false;
     // 401 means the session had already ended: the result is the same.
-    if (res.ok || res.status === 401) go('login');
+    if (res.ok || res.status === 401) {
+      setMe(null);
+      go('login');
+    }
     else error.textContent = errorText(res);
   });
 
@@ -93,8 +97,13 @@ export function createMenuScreen({ go }) {
       // Login gives no rank: always ask /me, which has the latest stats.
       if (user) fill(user);
       const res = await api.me();
-      if (res.ok) fill(res.data);
-      else if (res.status === 401) go('login');
+      if (res.ok && res.data.mustChangePassword) {
+        setMe(res.data);
+        go('password', { forced: true });
+      } else if (res.ok) {
+        setMe(res.data);
+        fill(res.data);
+      } else if (res.status === 401) go('login');
       else error.textContent = errorText(res);
     },
     hide() {

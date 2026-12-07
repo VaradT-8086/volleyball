@@ -22,11 +22,25 @@ import { createLeaderboardRouter } from './leaderboard/leaderboard.routes.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
-export function createApp({ jwtSecret, isProduction = false, onLogout, leaderboard = createLeaderboard() } = {}) {
+// `now` (tests) is the auth rate limiters' clock.
+export function createApp({
+  jwtSecret,
+  isProduction = false,
+  endSessions,
+  leaderboard = createLeaderboard(),
+  now = Date.now,
+} = {}) {
   const app = express();
   applySecurity(app, { isProduction });
 
-  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout, rankOf: leaderboard.rankOf }));
+  app.use('/api/auth', createAuthRouter({
+      jwtSecret,
+      isProduction,
+      endSessions,
+      now,
+      rankOf: leaderboard.rankOf,
+      onAccountDeleted: () => leaderboard.invalidate(),
+    }));
   app.use('/api', createLeaderboardRouter({ leaderboard }));
 
   app.get('/health', (_req, res) => {
@@ -75,10 +89,14 @@ export function createServer(
     jwtSecret: config.jwtSecret,
     isProduction: config.isProduction,
     leaderboard,
-    // Log out is a deliberate leave: a match in progress is forfeited, not paused.
-    onLogout: (userId) => {
+    // Log out, a password change and deleting the account end every session
+    // of the user: a deliberate leave (a match in progress is forfeited, not
+    // paused), then all their sockets are closed. Waits for the forfeit to be
+    // saved, so the user still exists when it is.
+    endSessions: async (userId) => {
       gateway?.leave(userId);
       if (io) disconnectUserSockets(io, userId);
+      await gateway?.flush();
     },
   });
   const server = http.createServer(app);
