@@ -412,7 +412,7 @@ Log out: `POST /api/auth/logout` clears the cookie and closes the user's socket.
 
 1. After login the client opens Socket.IO on the same origin; the browser sends the `token` cookie automatically.
 2. `authMiddleware` parses the cookie, verifies the JWT, and loads the user. On failure the connection is rejected with `unauthorized` and the client shows the login screen.
-3. `presence.js`: if the user already has a live socket, the old one gets `error { code: "logged_in_elsewhere" }` and is closed.
+3. `presence.js`: if the user already has a live socket, the old one gets `error { code: "logged_in_elsewhere" }` and is closed. P3: this counts as leaving, so the user leaves the queue, their room is closed (the opponent gets `room:closed { reason: "opponent_left" }`), and the new socket starts on the menu. P4 replaces this with rejoin.
 4. If the user has a room that is `paused` waiting for them, go to the rejoin flow (3.10).
 
 ### 3.4 Matchmaking queue (F2, F3)
@@ -438,7 +438,7 @@ Then sides are assigned at random and `match:found` goes to both.
 
 ### 3.6 Match start
 
-1. Both clients show the court and "Press Enter when ready".
+1. Both clients show the court and "Press Enter when ready". Before the opponent has joined, the client shows "Waiting for opponent…" with no Enter prompt, and Enter does nothing, so an early Enter is never silently lost. The server accepts `ready` only in `waiting_ready` and tracks it by userId.
 2. Each emits `ready`. When both are ready the server broadcasts `countdown { seconds: 3 }`.
 3. After 3 seconds the phase is `playing`, the first serve goes above a random side, and the server records `startedAt`.
 
@@ -539,8 +539,9 @@ sequenceDiagram
 2. `stats.service.recordMatch(room)` runs in a transaction: insert the `Match`, then `$inc` the winner's `wins`, the loser's `losses`, and both players' `matchesPlayed`, `pointsFor` and `pointsAgainst`.
 3. The server emits `match:end { score, winner, forfeit, yourStats }`.
 4. The result screen shows the score, the winner, and the player's new wins and losses.
-5. Play again: both emit `rematch` → new `matchId`, score reset, same sides, back to ready and countdown.
-6. Back to menu or leaving: the other player sees "Opponent left" and the room is deleted. Ended rooms with no action are deleted after 2 minutes.
+5. Play again: once both emit `rematch`, the countdown starts straight away (no ready step) with a new `matchId`, the score reset and the same sides.
+6. Back to menu or leaving: the room is closed and the other player gets `room:closed { reason: "opponent_left" }`, then returns to the menu with a short "Opponent left" notice. Ended rooms with no action are deleted after 2 minutes (`room:closed { reason: "idle" }`).
+7. P3: leaving or disconnecting while both players are in a room (in any phase) closes the room the same way, with no stats. P4 replaces this with pause, rejoin and forfeit (3.10).
 
 ### 3.12 Room state machine
 
@@ -562,7 +563,13 @@ stateDiagram-v2
     ended --> countdown: both rematch
     ended --> [*]: leave or 2 min idle
     waiting_opponent --> [*]: 10 min idle or creator leaves
+    waiting_ready --> [*]: player leaves (P3)
+    countdown --> [*]: player leaves (P3, P4 pauses instead)
+    playing --> [*]: player leaves (P3, P4 pauses instead)
+    point_pause --> [*]: player leaves (P3, P4 pauses instead)
 ```
+
+In P3 a player leaving or disconnecting while both are in the room closes it, and the other player gets `room:closed { reason: "opponent_left" }`. P4 replaces the transitions marked P3 with `paused`.
 
 Every handler checks `room.phase` first and ignores events that phase does not allow.
 
@@ -575,12 +582,13 @@ Every handler checks `room.phase` first and ignores events that phase does not a
 | `room:created` | S→C | `roomCode` | after create |
 | `room:join` | C→S | `roomCode` | menu |
 | `match:found` | S→C | `roomCode`, `side`, `opponent` | room filled or rejoin |
-| `ready` | C→S | none | `waiting_ready` |
+| `ready` | C→S | none | `waiting_ready` only (tracked by userId) |
 | `countdown` | S→C | `seconds` | before play, after rejoin |
 | `input` | C→S | `seq`, `left`, `right`, `jump` | `countdown`, `playing`, `point_pause` |
 | `state` | S→C | see 3.7 | every tick unless paused |
 | `match:paused` / `match:resumed` | S→C | `who`, `secondsLeft` / none | opponent dropped / back |
 | `match:end` | S→C | `score`, `winner`, `forfeit`, `yourStats` | match over |
+| `room:closed` | S→C | `reason`: `opponent_left` or `idle` | the other player left, or the room was idle |
 | `rematch` | C→S | none | `ended` |
 | `leave` | C→S | none | any room phase |
 | `ping_check` / `pong_check` | both | `id` | any time |
@@ -803,13 +811,14 @@ Items noticed in earlier phases that belong to a later one.
 - Move `isValidInput` to `gateway/schemas.js`.
 - Random sides.
 - Presence: one socket per user (`logged_in_elsewhere`), deferred from P2.
-- Keep the ready-before-opponent rule.
+- ~~Keep the ready-before-opponent rule.~~ Superseded in P3: `ready` is only allowed in `waiting_ready`, so a player alone in a room cannot be ready (3.6).
 
 ### P4
 
-- Replace the P1/P2 room reset on leave with the `paused` phase, the 30-second rejoin window and forfeit.
+- Replace the P3 room close on leave or disconnect (`room:closed { reason: "opponent_left" }`) with the `paused` phase, the 30-second rejoin window and forfeit.
 - A deliberate leave (Log out, or Esc → Leave match) forfeits immediately instead of waiting 30 seconds. Only accidental disconnects (closed tab, lost connection) get the pause and rejoin window.
-- Show "Opponent left" to the remaining player.
+- "Opponent left" is shown to the remaining player since P3; keep it for a deliberate leave.
+- A replaced socket (`logged_in_elsewhere`) while in a room closes the room as a leave in P3. P4 replaces this with rejoin, so the new socket takes the seat (3.3).
 
 ### P5
 
