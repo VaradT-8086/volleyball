@@ -8,7 +8,7 @@ import { connectDb, disconnectDb } from '../../server/core/db.js';
 // Always an in-memory MongoDB, never the Atlas URI from .env.
 describe('GET /health and app basics', { timeout: 180_000 }, () => {
   let mongod;
-  const app = createApp();
+  const app = createApp({ jwtSecret: 'test-secret' });
 
   before(async () => {
     mongod = await MongoMemoryServer.create();

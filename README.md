@@ -24,16 +24,20 @@ Open http://localhost:3000. `GET /health` returns `{ "ok": true, "db": "up" }` w
 
 The server reads `.env` on startup and exits with a clear message if `MONGODB_URI` or `JWT_SECRET` is missing.
 
-## Play (P1: offline engine)
+## Play (P2: accounts and login)
 
-There are no accounts yet. The first two browser tabs that open http://localhost:3000 join one shared room (left, then right); a third tab is told the room is full.
+Every player needs an account. Opening http://localhost:3000 shows the login screen; use **Register** to create an account (username 3 to 16 letters, digits or `_`; password at least 8 characters). After logging in, the menu shows your username and a **Play** button. **Log out** ends the session and closes the game connection.
 
-1. Open two tabs (or two windows side by side).
-2. Press Enter in each tab. When both are ready, a 3-second countdown starts.
+There is still one shared room (matchmaking comes in P3): the first two logged-in players who press **Play** join it (left, then right); a third is told the room is full.
+
+1. Log in as two **different** accounts. Tabs in one browser share the login cookie, so use a normal window and a private window, or two browsers.
+2. Press **Play** in both, then Enter in each. When both are ready, a 3-second countdown starts.
 3. The ball always lands on the sand of one half and the other side scores. The next serve goes above the player who lost the point.
 4. First to 11 with a 2-point lead wins, or the first to 15.
 
-Reloading or closing a tab resets the room. Reload to play again after a match.
+Leaving (Esc or **Back to menu**) or closing a tab resets the room.
+
+Login uses an `httpOnly`, `SameSite=Strict` cookie (`Secure` when `NODE_ENV=production`) holding a 24-hour JWT. Register and login are rate limited, and a wrong username or password always shows the same "Invalid username or password" message.
 
 ### Controls
 

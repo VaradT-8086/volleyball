@@ -9,8 +9,49 @@
 </head>
 <body>
   <main>
-    <canvas id="game" width="800" height="450" aria-label="Volleyball court"></canvas>
-    <p class="help">A / D or arrows to move &middot; W, Up or Space to jump &middot; Enter when ready &middot; Esc to leave</p>
+    <p id="screen-loading" class="screen">Loading...</p>
+
+    <section id="screen-login" class="screen card" hidden>
+      <h1>Volleyball</h1>
+      <h2>Log in</h2>
+      <form id="login-form" novalidate>
+        <label>Username <input name="username" autocomplete="username" maxlength="16" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <p class="error" role="alert"></p>
+        <button type="submit">Log in</button>
+      </form>
+      <p class="switch">No account? <button type="button" class="link" data-go="register">Register</button></p>
+    </section>
+
+    <section id="screen-register" class="screen card" hidden>
+      <h1>Volleyball</h1>
+      <h2>Create an account</h2>
+      <form id="register-form" novalidate>
+        <label>Username <input name="username" autocomplete="username" maxlength="16" required></label>
+        <small>3 to 16 letters, digits or _</small>
+        <label>Password <input name="password" type="password" autocomplete="new-password" required></label>
+        <small>At least 8 characters</small>
+        <label>Confirm password <input name="confirm" type="password" autocomplete="new-password" required></label>
+        <p class="error" role="alert"></p>
+        <button type="submit">Register</button>
+      </form>
+      <p class="switch">Have an account? <button type="button" class="link" data-go="login">Log in</button></p>
+    </section>
+
+    <section id="screen-menu" class="screen card" hidden>
+      <h1>Volleyball</h1>
+      <p>Logged in as <strong id="menu-username"></strong></p>
+      <p id="menu-stats" class="muted"></p>
+      <button type="button" id="menu-play">Play</button>
+      <button type="button" id="menu-logout" class="secondary">Log out</button>
+      <p class="error" role="alert"></p>
+    </section>
+
+    <section id="screen-game" class="screen" hidden>
+      <canvas id="game" width="800" height="450" aria-label="Volleyball court"></canvas>
+      <p class="help">A / D or arrows to move &middot; W, Up or Space to jump &middot; Enter when ready &middot; Esc to leave</p>
+      <button type="button" id="game-menu" class="secondary">Back to menu</button>
+    </section>
   </main>
   <script type="module" src="/js/main.js"></script>
 </body>

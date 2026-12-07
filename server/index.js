@@ -1,8 +1,10 @@
 // M1: server entry. Creates the Express app and HTTP server, attaches
-// Socket.IO and starts listening. P1 uses one hard-coded room; the gateway arrives in P3.
+// Socket.IO and starts listening. P2: every socket must be logged in; there is
+// still one hard-coded room until the P3 gateway and matchmaking.
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import cookieParser from 'cookie-parser';
 import { Server } from 'socket.io';
 import { loadConfig } from './core/config.js';
 import { connectDb, disconnectDb, isDbUp } from './core/db.js';
@@ -10,12 +12,16 @@ import { logger } from './core/logger.js';
 import { errorHandler, notFound } from './core/errors.js';
 import { applySecurity } from './core/security.js';
 import { attachOfflineRoom } from './game/offlineRoom.js';
+import { createAuthRouter } from './auth/auth.routes.js';
+import { createSocketAuth, disconnectUserSockets } from './gateway/authMiddleware.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
-export function createApp() {
+export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
   const app = express();
   applySecurity(app);
+
+  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout }));
 
   app.get('/health', (_req, res) => {
     const up = isDbUp();
@@ -29,15 +35,29 @@ export function createApp() {
   return app;
 }
 
+// App, HTTP server and Socket.IO wired together, not yet listening.
+// `loadUser` and `roomOptions` are for tests.
+export function createServer(config, { loadUser, roomOptions } = {}) {
+  let io = null;
+  const app = createApp({
+    jwtSecret: config.jwtSecret,
+    isProduction: config.isProduction,
+    onLogout: (userId) => io && disconnectUserSockets(io, userId),
+  });
+  const server = http.createServer(app);
+  // No CORS option: browsers may only connect from the same origin.
+  io = new Server(server, { maxHttpBufferSize: 1024 });
+  io.engine.use(cookieParser());
+  io.use(createSocketAuth({ jwtSecret: config.jwtSecret, ...(loadUser && { loadUser }) }));
+  const room = attachOfflineRoom(io, { C: config.game, roomOptions });
+  return { app, server, io, room };
+}
+
 export async function start() {
   const config = loadConfig();
   await connectDb(config.mongodbUri);
 
-  const app = createApp();
-  const server = http.createServer(app);
-  // No CORS option: browsers may only connect from the same origin.
-  const io = new Server(server, { maxHttpBufferSize: 1024 });
-  const room = attachOfflineRoom(io, { C: config.game });
+  const { app, server, io, room } = createServer(config);
 
   await new Promise((resolve) => server.listen(config.port, resolve));
   logger.info(`Listening on http://localhost:${server.address().port} (${config.nodeEnv})`);

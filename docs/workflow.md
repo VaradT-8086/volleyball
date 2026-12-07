@@ -92,6 +92,7 @@ Files:
 - `server/auth/token.js`: sign and verify JWT (HS256, `JWT_SECRET`, 24 h expiry)
 - `server/auth/requireAuth.js`: Express middleware that reads the cookie and sets `req.user`
 - `server/auth/validators.js`: username and password rules
+- `server/auth/rateLimit.js`: small in-memory fixed-window limiter for the register and login limits (no extra dependency)
 
 Rules:
 
@@ -100,6 +101,7 @@ Rules:
 - Token in an `httpOnly`, `SameSite=Strict` cookie named `token` (`Secure` in production). JavaScript in the page cannot read it.
 - Login errors are always "Invalid username or password", so attackers cannot tell which part was wrong.
 - Rate limits: register 5 per hour per IP; login 10 per 15 minutes per IP and 5 failed attempts per 15 minutes per username.
+- Auth POSTs must be `Content-Type: application/json`; anything else gets `415 { error: "unsupported_media_type" }`.
 
 ### M3. Socket gateway and security
 
@@ -652,14 +654,14 @@ Indexes: `{ matchId: 1 }` unique; `{ "players.userId": 1, endedAt: -1 }` for a u
 | `POST /api/auth/register` | no | `201 { username }`, sets cookie |
 | `POST /api/auth/login` | no | `200 { username, stats }`, sets cookie |
 | `POST /api/auth/logout` | yes | `204`, clears cookie |
-| `GET /api/auth/me` | yes | `{ username, stats, rank }` |
+| `GET /api/auth/me` | yes | `{ username, stats, rank }` (`rank` is `null` until P5) |
 | `GET /api/leaderboard?page=1&limit=20` | no | `{ page, total, players: [{ rank, username, wins, losses, matchesPlayed, winRate }] }`, `limit` at most 50 |
 | `GET /api/users/:username` | no | public profile: username, stats, rank, joined date |
 | `GET /api/users/:username/matches?limit=10` | no | that user's recent matches |
 | `GET /api/matches/recent?limit=10` | no | latest matches overall |
 | `GET /health` | no | `{ ok, db }` |
 
-All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `404`, `409` (username taken), `413` (request body over 10 KB), `429` (rate limited), `500`.
+All errors are `{ error: "<code>" }` with a matching status: `400`, `401`, `404`, `409` (username taken), `413` (request body over 10 KB), `415` (auth POST that is not JSON), `429` (rate limited), `500`.
 
 ---
 
@@ -695,7 +697,7 @@ volleyball/
 ├── server/
 │   ├── index.js
 │   ├── core/          # M1: config, db, logger, errors, security
-│   ├── auth/          # M2: user model, routes, service, password, token, requireAuth, validators
+│   ├── auth/          # M2: user model, routes, service, password, token, requireAuth, validators, rateLimit
 │   ├── gateway/       # M3: socket setup, authMiddleware, schemas, rateLimiter, strikes, presence
 │   ├── matchmaking/   # M4: queue, roomCodes, roomRegistry
 │   ├── game/          # M5 and M6 server side: physics, rules, Room, loop
