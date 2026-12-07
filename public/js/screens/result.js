@@ -4,6 +4,7 @@
 // A dropped connection reconnects; the server sends match:found and
 // match:end again if the room is still there.
 import { emit, listen, noticeText } from '../net/socket.js';
+import { resultStatsText } from '../shared/format.js';
 
 // Why a forfeit happened, from the winner's or the loser's side.
 const FORFEIT_TEXT = {
@@ -16,6 +17,7 @@ export function createResultScreen({ go }) {
   const title = document.getElementById('result-title');
   const score = document.getElementById('result-score');
   const status = document.getElementById('result-status');
+  const stats = document.getElementById('result-stats');
   const again = document.getElementById('result-again');
   let off = null;
   let match = null;
@@ -47,6 +49,7 @@ export function createResultScreen({ go }) {
       resultText = result.forfeit ? FORFEIT_TEXT[won ? 'won' : 'lost'][result.reason] : null;
       resultText ??= `against ${m.opponent.username}`;
       status.textContent = resultText;
+      stats.textContent = resultStatsText(result); // new wins, losses and rank
       again.disabled = false;
       again.hidden = Boolean(result.forfeit);
       off = listen({

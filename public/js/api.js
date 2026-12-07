@@ -29,6 +29,11 @@ export const api = {
   login: (username, password) => call('POST', '/api/auth/login', { username, password }),
   logout: () => call('POST', '/api/auth/logout'),
   me: () => call('GET', '/api/auth/me'),
+  leaderboard: (page = 1, limit = 20) => call('GET', `/api/leaderboard?page=${page}&limit=${limit}`),
+  profile: (username) => call('GET', `/api/users/${encodeURIComponent(username)}`),
+  userMatches: (username, limit = 10) =>
+    call('GET', `/api/users/${encodeURIComponent(username)}/matches?limit=${limit}`),
+  recentMatches: (limit = 10) => call('GET', `/api/matches/recent?limit=${limit}`),
 };
 
 const ERROR_TEXT = {
@@ -38,6 +43,7 @@ const ERROR_TEXT = {
   rate_limited: 'Too many attempts. Please wait a few minutes and try again.',
   unauthorized: 'Please log in again.',
   network: 'Cannot reach the server. Check your connection.',
+  not_found: 'No player with that name.',
 };
 
 export function errorText(result) {
