@@ -24,3 +24,13 @@ export function passwordProblem(password) {
   }
   return null;
 }
+
+// The change-password form (workflow.md 3.2): the first problem, or null.
+export function passwordChangeProblem({ current, next, confirm }) {
+  if (!current) return 'Enter your current password.';
+  const problem = passwordProblem(next);
+  if (problem) return problem.replace('Password', 'New password');
+  if (next !== confirm) return 'The new passwords do not match.';
+  if (next === current) return 'Choose a password different from the current one.';
+  return null;
+}

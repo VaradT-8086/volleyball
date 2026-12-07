@@ -251,3 +251,24 @@ ul.matches li.won {
 ul.matches li small {
   color: #e9eef2;
 }
+
+button.danger {
+  background: #d9534f;
+  color: #fff;
+}
+
+dialog.card {
+  max-width: 360px;
+  border: 0;
+  color: inherit;
+}
+
+dialog.card[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}

@@ -1,9 +1,10 @@
 // M9: screen router (login, register, menu, queue, room, game, result,
-// leaderboard, profile). On
+// leaderboard, profile, password). On
 // every page load it asks the server who is logged in: 200 opens the menu,
 // 401 the login screen. Socket events that matter on every screen (logged
 // out, logged in elsewhere, connection lost) are handled here.
 import { api } from './api.js';
+import { setMe } from './session.js';
 import { closeSocket, setGlobalHandlers } from './net/socket.js';
 import { createLoginScreen } from './screens/login.js';
 import { createRegisterScreen } from './screens/register.js';
@@ -14,6 +15,7 @@ import { createGameScreen } from './screens/game.js';
 import { createResultScreen } from './screens/result.js';
 import { createLeaderboardScreen } from './screens/leaderboard.js';
 import { createProfileScreen } from './screens/profile.js';
+import { createPasswordScreen } from './screens/password.js';
 
 const loading = document.getElementById('screen-loading');
 let current = null;
@@ -41,6 +43,7 @@ const screens = {
   result: createResultScreen({ go }),
   leaderboard: createLeaderboardScreen({ go }),
   profile: createProfileScreen({ go }),
+  password: createPasswordScreen({ go }),
 };
 
 // Screens that need the socket. After a dropped connection the game and
@@ -53,6 +56,12 @@ const ONLINE_SCREENS = new Set(['queue', 'room', ...WAITS_FOR_RECONNECT]);
 setGlobalHandlers(
   {
     connect_error: (err) => {
+      // After an admin reset the session may only choose a new password.
+      if (err.message === 'password_change_required') {
+        closeSocket();
+        go('password', { forced: true });
+        return;
+      }
       // Anything else is retried by Socket.IO; giving up is reconnect_failed.
       if (err.message !== 'unauthorized') return;
       closeSocket();
@@ -91,5 +100,7 @@ for (const link of document.querySelectorAll('[data-go]')) {
 }
 
 const me = await api.me();
-if (me.ok) go('menu', { user: me.data });
+if (me.ok) setMe(me.data);
+if (me.ok && me.data.mustChangePassword) go('password', { forced: true });
+else if (me.ok) go('menu', { user: me.data });
 else go('login');

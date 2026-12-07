@@ -29,6 +29,9 @@ export const api = {
   login: (username, password) => call('POST', '/api/auth/login', { username, password }),
   logout: () => call('POST', '/api/auth/logout'),
   me: () => call('GET', '/api/auth/me'),
+  changePassword: (currentPassword, newPassword) =>
+    call('POST', '/api/auth/change-password', { currentPassword, newPassword }),
+  deleteAccount: (password) => call('DELETE', '/api/auth/account', { password }),
   leaderboard: (page = 1, limit = 20) => call('GET', `/api/leaderboard?page=${page}&limit=${limit}`),
   profile: (username) => call('GET', `/api/users/${encodeURIComponent(username)}`),
   userMatches: (username, limit = 10) =>
@@ -44,6 +47,8 @@ const ERROR_TEXT = {
   unauthorized: 'Please log in again.',
   network: 'Cannot reach the server. Check your connection.',
   not_found: 'No player with that name.',
+  password_unchanged: 'Choose a password different from the current one.',
+  password_change_required: 'Choose a new password first.',
 };
 
 export function errorText(result) {

@@ -1,7 +1,12 @@
 // M9: a player's public profile (workflow.md 4.3): stats, rank, joined date
-// and their 10 most recent matches.
+// and their 10 most recent matches. On your own profile: Change password and
+// Delete account (with a confirm dialog that asks for the password).
 import { api, errorText } from '../api.js';
+import { closeSocket } from '../net/socket.js';
+import { isMe, setMe } from '../session.js';
 import { matchLine, statsLine, winRatePct } from '../shared/format.js';
+
+const DELETE_ERRORS = { invalid_credentials: 'Wrong password.' };
 
 export function createProfileScreen({ go }) {
   const el = document.getElementById('screen-profile');
@@ -12,10 +17,52 @@ export function createProfileScreen({ go }) {
   const list = document.getElementById('profile-matches');
   const empty = document.getElementById('profile-empty');
   const error = el.querySelector('.error');
+  const notice = document.getElementById('profile-notice');
+  const own = document.getElementById('profile-own');
+  const dialog = document.getElementById('delete-dialog');
+  const deleteForm = document.getElementById('delete-form');
+  const deleteError = deleteForm.querySelector('.error');
+  const deleteSubmit = document.getElementById('delete-confirm');
   let back = { screen: 'menu', params: {} };
   let loading = 0;
 
   document.getElementById('profile-back').addEventListener('click', () => go(back.screen, back.params));
+  document.getElementById('profile-change-password').addEventListener('click', () => go('password'));
+  document.getElementById('profile-delete').addEventListener('click', () => {
+    deleteForm.reset();
+    deleteError.textContent = '';
+    deleteSubmit.disabled = false;
+    dialog.showModal();
+    deleteForm.password.focus();
+  });
+  document.getElementById('delete-cancel').addEventListener('click', () => dialog.close());
+
+  deleteForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const password = deleteForm.password.value;
+    if (!password) {
+      deleteError.textContent = 'Enter your password.';
+      return;
+    }
+    deleteSubmit.disabled = true;
+    deleteError.textContent = '';
+    closeSocket(); // the server closes it anyway; this avoids a "logged out" race
+    const res = await api.deleteAccount(password);
+    deleteSubmit.disabled = false;
+    if (res.ok) {
+      dialog.close();
+      setMe(null);
+      go('login', { message: 'Your account was deleted.' });
+    } else if (res.status === 403) {
+      dialog.close();
+      go('password', { forced: true });
+    } else if (res.status === 401 && res.data?.error !== 'invalid_credentials') {
+      dialog.close();
+      go('login', { message: 'Please log in again.' });
+    } else {
+      deleteError.textContent = DELETE_ERRORS[res.data?.error] ?? errorText(res);
+    }
+  });
 
   function renderProfile(p) {
     name.textContent = p.username;
@@ -46,9 +93,11 @@ export function createProfileScreen({ go }) {
 
   return {
     el,
-    async show({ username, back: b } = {}) {
+    async show({ username, back: b, notice: message } = {}) {
       back = b ?? { screen: 'menu', params: {} };
       error.textContent = '';
+      notice.textContent = message ?? '';
+      own.hidden = true;
       name.textContent = username ?? '';
       for (const node of [rank, stats, joined]) node.textContent = '';
       list.replaceChildren();
@@ -61,11 +110,13 @@ export function createProfileScreen({ go }) {
         return;
       }
       renderProfile(profile.data);
+      own.hidden = !isMe(profile.data.username);
       if (matches.ok) renderMatches(matches.data.matches, profile.data.username);
       else error.textContent = errorText(matches);
     },
     hide() {
       loading += 1;
+      if (dialog.open) dialog.close();
     },
   };
 }
