@@ -1,13 +1,20 @@
-// M9: screen router (P2: login, register, menu, game). On every page load it
-// asks the server who is logged in: 200 opens the menu, 401 the login screen.
+// M9: screen router (login, register, menu, queue, room, game, result). On
+// every page load it asks the server who is logged in: 200 opens the menu,
+// 401 the login screen. Socket events that matter on every screen (logged
+// out, logged in elsewhere, connection lost) are handled here.
 import { api } from './api.js';
+import { closeSocket, setGlobalHandlers } from './net/socket.js';
 import { createLoginScreen } from './screens/login.js';
 import { createRegisterScreen } from './screens/register.js';
 import { createMenuScreen } from './screens/menu.js';
+import { createQueueScreen } from './screens/queue.js';
+import { createRoomScreen } from './screens/room.js';
 import { createGameScreen } from './screens/game.js';
+import { createResultScreen } from './screens/result.js';
 
 const loading = document.getElementById('screen-loading');
 let current = null;
+let currentName = null;
 
 function go(name, params = {}) {
   if (current) {
@@ -16,6 +23,7 @@ function go(name, params = {}) {
   }
   loading.hidden = true;
   current = screens[name];
+  currentName = name;
   current.el.hidden = false;
   current.show(params);
 }
@@ -24,8 +32,36 @@ const screens = {
   login: createLoginScreen({ go }),
   register: createRegisterScreen({ go }),
   menu: createMenuScreen({ go }),
+  queue: createQueueScreen({ go }),
+  room: createRoomScreen({ go }),
   game: createGameScreen({ go }),
+  result: createResultScreen({ go }),
 };
+
+// Screens that need the socket; losing it there sends the player to the menu.
+const ONLINE_SCREENS = new Set(['queue', 'room', 'game', 'result']);
+
+setGlobalHandlers({
+  connect_error: (err) => {
+    closeSocket();
+    if (err.message === 'unauthorized') go('login', { message: 'Please log in again.' });
+    else if (ONLINE_SCREENS.has(currentName)) go('menu', { notice: 'disconnected', connect: false });
+  },
+  error: ({ code } = {}) => {
+    if (code === 'unauthorized') {
+      closeSocket();
+      go('login', { message: 'You were logged out.' });
+    } else if (code === 'logged_in_elsewhere') {
+      // Do not reconnect on our own, or two tabs would keep closing each other.
+      closeSocket();
+      go('menu', { notice: code, connect: false });
+    }
+  },
+  disconnect: () => {
+    closeSocket();
+    if (ONLINE_SCREENS.has(currentName)) go('menu', { notice: 'disconnected', connect: false });
+  },
+});
 
 for (const link of document.querySelectorAll('[data-go]')) {
   link.addEventListener('click', () => go(link.dataset.go));

@@ -24,18 +24,23 @@ Open http://localhost:3000. `GET /health` returns `{ "ok": true, "db": "up" }` w
 
 The server reads `.env` on startup and exits with a clear message if `MONGODB_URI` or `JWT_SECRET` is missing.
 
-## Play (P2: accounts and login)
+## Play (P3: online multiplayer)
 
-Every player needs an account. Opening http://localhost:3000 shows the login screen; use **Register** to create an account (username 3 to 16 letters, digits or `_`; password at least 8 characters). After logging in, the menu shows your username and a **Play** button. **Log out** ends the session and closes the game connection.
+Every player needs an account. Opening http://localhost:3000 shows the login screen; use **Register** to create an account (username 3 to 16 letters, digits or `_`; password at least 8 characters). Log in as two **different** accounts: tabs in one browser share the login cookie, so use a normal and a private window, two browsers, or two machines.
 
-There is still one shared room (matchmaking comes in P3): the first two logged-in players who press **Play** join it (left, then right); a third is told the room is full.
+From the menu:
 
-1. Log in as two **different** accounts. Tabs in one browser share the login cookie, so use a normal window and a private window, or two browsers.
-2. Press **Play** in both, then Enter in each. When both are ready, a 3-second countdown starts.
-3. The ball always lands on the sand of one half and the other side scores. The next serve goes above the player who lost the point.
-4. First to 11 with a 2-point lead wins, or the first to 15.
+- **Find match**: join the queue ("Searching..." with **Cancel**). The two players who have waited longest are paired.
+- **Create private room**: get a 6-character code with a **Copy** button and wait for a friend. Empty rooms are deleted after 10 minutes.
+- **Join**: type a friend's code. A wrong code, your own code and a full room are refused; 5 tries per minute.
 
-Leaving (Esc or **Back to menu**) or closing a tab resets the room.
+The server picks the sides at random. "Press Enter when ready" appears once both players are in; when both have pressed Enter, a 3-second countdown starts. First to 11 with a 2-point lead wins, or the first to 15. The result screen offers **Play again** (when both press it a new match starts straight away, same sides, 0-0) and **Back to menu**.
+
+Leaving (Esc, **Back to menu**, closing the tab or losing the connection) closes the room, and the other player goes back to the menu with "Your opponent left the match." Results are not saved yet (P5), and reconnecting into a running match comes in P4. One connection per account: logging in on another tab or device closes the first one.
+
+### Two machines on one network
+
+Start the server on one machine with `NODE_ENV=development` (so the login cookie works over plain HTTP) and open `http://<that machine's IP>:3000` on both. The Copy button needs HTTPS or localhost, so over plain HTTP it selects the code for you to copy with Ctrl+C.
 
 Login uses an `httpOnly`, `SameSite=Strict` cookie (`Secure` when `NODE_ENV=production`) holding a 24-hour JWT. Register and login are rate limited, and a wrong username or password always shows the same "Invalid username or password" message.
 
@@ -49,7 +54,7 @@ Login uses an `httpOnly`, `SameSite=Strict` cookie (`Secure` when `NODE_ENV=prod
 | Enter | ready before the countdown |
 | Esc | leave the match (asks first) |
 
-Each tab controls its own blob. Keys are released when the tab loses focus.
+Each player controls their own blob. Keys are released when the tab loses focus.
 
 ## Scripts
 

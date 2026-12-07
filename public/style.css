@@ -137,3 +137,44 @@ button.link {
 .error:empty {
   display: none;
 }
+
+.notice {
+  color: #f2b84b;
+  font-size: 14px;
+}
+
+.notice:empty {
+  display: none;
+}
+
+form.inline {
+  flex-direction: row;
+  align-items: flex-end;
+}
+
+form.inline label {
+  flex: 1;
+}
+
+#join-form input {
+  text-transform: uppercase;
+  letter-spacing: 2px;
+}
+
+.code-row {
+  display: flex;
+  gap: 8px;
+}
+
+.room-code {
+  flex: 1;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 6px;
+  text-align: center;
+}
+
+.result-score {
+  font-size: 32px;
+  font-weight: 700;
+}

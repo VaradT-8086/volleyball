@@ -17,7 +17,7 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
   let mongod;
   let app;
   let io;
-  let room;
+  let gateway;
   let url;
   const clients = [];
 
@@ -26,14 +26,14 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
     await connectDb(mongod.getUri(), { retries: 1 });
     await User.init();
     let server;
-    ({ app, server, io, room } = createServer({ jwtSecret: SECRET, isProduction: false, game: GAME }));
+    ({ app, server, io, gateway } = createServer({ jwtSecret: SECRET, isProduction: false, game: GAME }));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
   });
 
   after(async () => {
     for (const c of clients) c.disconnect();
-    room.dispose();
+    gateway.dispose();
     await io.close();
     await disconnectDb();
     await mongod?.stop();
@@ -71,7 +71,7 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
   async function assertRejected(cookie) {
     const err = await once(client(cookie), 'connect_error');
     assert.equal(err.message, 'unauthorized');
-    assert.equal(room.playerCount, 0);
+    assert.equal(gateway.presence.size, 0);
   }
 
   test('no cookie is rejected', async () => {
@@ -94,10 +94,14 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
     await assertRejected(cookie);
   });
 
-  test('a logged-in socket connects and is seated; logout closes it', async () => {
+  test('a logged-in socket connects and is registered; logout closes it', async () => {
     const cookie = await register('Player_one');
     const socket = client(cookie);
-    assert.deepEqual(await once(socket, 'hello'), { side: 'left', username: 'Player_one' });
+    await once(socket, 'connect');
+    const live = [...io.sockets.sockets.values()].find((s) => s.id === socket.id);
+    assert.equal(live.data.user.username, 'Player_one');
+    assert.deepEqual([live.data.user.wins, live.data.user.losses], [0, 0]);
+    assert.equal(gateway.presence.isCurrent(live.data.user.id, socket.id), true);
 
     const err = once(socket, 'error');
     const gone = once(socket, 'disconnect');
@@ -109,6 +113,7 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
     assert.equal(res.status, 204);
     assert.deepEqual(await err, { code: 'unauthorized' });
     await gone;
-    assert.equal(room.playerCount, 0);
+    await new Promise((resolve) => setTimeout(resolve, 50)); // server-side disconnect
+    assert.equal(gateway.presence.size, 0);
   });
 });

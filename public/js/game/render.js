@@ -62,7 +62,7 @@ function drawBall(ctx, b) {
   circle(ctx, b.x, b.y, BALL_RADIUS - 2, COLORS.ball);
 }
 
-function drawScore(ctx, score, side) {
+function drawScore(ctx, score, side, opponent) {
   ctx.textBaseline = 'top';
   ctx.font = `700 36px ${FONT}`;
   ctx.textAlign = 'right';
@@ -78,6 +78,10 @@ function drawScore(ctx, score, side) {
     ctx.font = `500 13px ${FONT}`;
     const x = side === 'left' ? FIELD_W / 2 - 40 : FIELD_W / 2 + 40;
     ctx.fillText('you', x, 54);
+    if (opponent) {
+      const ox = side === 'left' ? FIELD_W / 2 + 40 : FIELD_W / 2 - 40;
+      ctx.fillText(opponent, ox, 54); // fillText never parses HTML
+    }
   }
 }
 
@@ -99,6 +103,8 @@ function drawOverlay(ctx, lines) {
 // Text to show over the court for the current phase.
 export function overlayLines(state, view) {
   if (view.message) return [view.message, ...(view.subMessage ? [view.subMessage] : [])];
+  // No Enter prompt until the opponent is seated (Enter does nothing then).
+  if (!view.side || state?.phase === 'waiting_opponent') return ['Waiting for opponent…'];
   if (!state) return ['Connecting...'];
   switch (state.phase) {
     case 'waiting_ready':
@@ -111,14 +117,14 @@ export function overlayLines(state, view) {
     }
     case 'ended': {
       const won = view.matchEnd && view.side && view.matchEnd.winner === view.side;
-      return [won ? 'You win!' : 'You lose', `${state.score.left} : ${state.score.right}`, 'Press Esc for the menu'];
+      return [won ? 'You win!' : 'You lose', `${state.score.left} : ${state.score.right}`];
     }
     default:
       return [];
   }
 }
 
-// view: { side, readySent, countdownEndsAt, now, matchEnd, message, subMessage }
+// view: { side, opponent, readySent, countdownEndsAt, now, matchEnd, message, subMessage }
 export function render(ctx, state, view = {}) {
   ctx.clearRect(0, 0, FIELD_W, FIELD_H);
   drawCourt(ctx);
@@ -126,7 +132,7 @@ export function render(ctx, state, view = {}) {
     drawBlob(ctx, state.left, 'left', view.side === 'left');
     drawBlob(ctx, state.right, 'right', view.side === 'right');
     drawBall(ctx, state.ball);
-    drawScore(ctx, state.score, view.side);
+    drawScore(ctx, state.score, view.side, view.opponent);
   }
   drawOverlay(ctx, overlayLines(state, view));
 }

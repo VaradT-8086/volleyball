@@ -1,35 +1,29 @@
-// M9: game screen. Opens the socket when shown (the browser sends the login
-// cookie with the handshake) and closes it when hidden. Draws the latest
-// `state` from the server.
-import { io } from '/socket.io/socket.io.esm.min.js';
+// M9: game screen. Shown after match:found (or a rematch countdown) with the
+// player's side and opponent. Draws the latest `state` from the server and
+// sends key states; Enter sends `ready`, Esc or Back to menu sends `leave`.
 import { FIELD_H, FIELD_W } from '../shared/constants.js';
 import { render } from '../game/render.js';
 import { createInput } from '../game/input.js';
-
-const ERROR_TEXT = {
-  room_full: ['Room is full', 'Two players are already in. Try again later.'],
-};
+import { emit, listen } from '../net/socket.js';
 
 export function createGameScreen({ go }) {
   const el = document.getElementById('screen-game');
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
-  document.getElementById('game-menu').addEventListener('click', () => go('menu'));
 
-  let socket = null;
   let input = null;
+  let off = null;
   let frameId = 0;
   let latest = null;
   let view = null;
+  let match = null;
 
-  function newView() {
-    return { side: null, readySent: false, countdownEndsAt: 0, now: 0, matchEnd: null, message: null, subMessage: null };
+  function leave() {
+    emit('leave');
+    go('menu');
   }
 
-  function setMessage(message, subMessage = null) {
-    view.message = message;
-    view.subMessage = subMessage;
-  }
+  document.getElementById('game-menu').addEventListener('click', leave);
 
   // Sharp drawing on high-DPI screens; the game uses 800x450 logical units.
   function fitCanvas() {
@@ -45,69 +39,51 @@ export function createGameScreen({ go }) {
     frameId = requestAnimationFrame(frame);
   }
 
-  function show() {
+  function startCountdown(seconds) {
+    view.countdownEndsAt = performance.now() + seconds * 1000;
+  }
+
+  function show({ match: m, countdown }) {
+    match = m;
     latest = null;
-    view = newView();
-    socket = io({ reconnection: false });
+    view = {
+      side: m.side,
+      opponent: m.opponent.username,
+      readySent: false,
+      countdownEndsAt: 0,
+      now: 0,
+      matchEnd: null,
+      message: null,
+      subMessage: null,
+    };
+    if (countdown) startCountdown(countdown);
 
     input = createInput({
       target: window,
-      send: (keys) => socket.emit('input', keys),
+      send: (keys) => emit('input', keys),
+      // Ready only once seated and only in waiting_ready (never lost early).
       onReady: () => {
         if (!view.side || view.readySent || latest?.phase !== 'waiting_ready') return;
-        socket.emit('ready');
+        emit('ready');
         view.readySent = true;
       },
       confirmLeave: () => window.confirm('Leave match?'),
-      onLeave: () => go('menu'),
+      onLeave: leave,
     });
 
-    socket.on('connect_error', (err) => {
-      if (err.message === 'unauthorized') go('login', { message: 'Please log in again.' });
-      else setMessage('Cannot connect', 'Check your connection, then go back to the menu.');
+    off = listen({
+      state: (state) => {
+        latest = state;
+      },
+      countdown: ({ seconds }) => startCountdown(seconds),
+      'match:end': (result) => go('result', { match, result }),
+      'room:closed': ({ reason } = {}) => go('menu', { notice: reason }),
+      error: ({ code } = {}) => {
+        if (code !== 'logged_in_elsewhere' && code !== 'unauthorized') console.warn('server error:', code);
+      },
     });
 
-    socket.on('hello', ({ side }) => {
-      view.side = side;
-      setMessage(null);
-      input.enable(); // keys only work while on the game screen
-    });
-
-    socket.on('state', (state) => {
-      // Back to waiting after a match or a reset: the player must ready again.
-      if (state.phase === 'waiting_ready' && latest && latest.phase !== 'waiting_ready') {
-        view.readySent = false;
-        view.matchEnd = null;
-      }
-      latest = state;
-    });
-
-    socket.on('countdown', ({ seconds }) => {
-      view.countdownEndsAt = performance.now() + seconds * 1000;
-    });
-
-    socket.on('match:end', (payload) => {
-      view.matchEnd = payload;
-    });
-
-    socket.on('error', ({ code } = {}) => {
-      if (code === 'unauthorized') {
-        go('login', { message: 'You were logged out.' });
-        return;
-      }
-      if (ERROR_TEXT[code]) {
-        input.disable();
-        setMessage(...ERROR_TEXT[code]);
-      } else console.warn('server error:', code);
-    });
-
-    socket.on('disconnect', () => {
-      input.disable();
-      view.side = null;
-      view.readySent = false;
-      if (!view.message) setMessage('Disconnected', 'Go back to the menu to play again.');
-    });
-
+    input.enable(); // keys only work while on the game screen
     window.addEventListener('resize', fitCanvas);
     fitCanvas();
     frameId = requestAnimationFrame(frame);
@@ -116,11 +92,8 @@ export function createGameScreen({ go }) {
   function hide() {
     input?.disable();
     input = null;
-    if (socket) {
-      socket.removeAllListeners();
-      socket.disconnect();
-      socket = null;
-    }
+    off?.();
+    off = null;
     cancelAnimationFrame(frameId);
     window.removeEventListener('resize', fitCanvas);
   }

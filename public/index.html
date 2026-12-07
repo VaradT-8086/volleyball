@@ -42,9 +42,40 @@
       <h1>Volleyball</h1>
       <p>Logged in as <strong id="menu-username"></strong></p>
       <p id="menu-stats" class="muted"></p>
-      <button type="button" id="menu-play">Play</button>
-      <button type="button" id="menu-logout" class="secondary">Log out</button>
+      <p class="notice" role="status"></p>
+      <button type="button" id="menu-find">Find match</button>
+      <button type="button" id="menu-create" class="secondary">Create private room</button>
+      <form id="join-form" class="inline" novalidate>
+        <label>Room code <input name="code" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC234"></label>
+        <button type="submit" class="secondary">Join</button>
+      </form>
       <p class="error" role="alert"></p>
+      <button type="button" id="menu-logout" class="link">Log out</button>
+    </section>
+
+    <section id="screen-queue" class="screen card" hidden>
+      <h2>Searching for an opponent...</h2>
+      <p class="muted">You will be matched with the next player who searches.</p>
+      <button type="button" id="queue-cancel" class="secondary">Cancel</button>
+    </section>
+
+    <section id="screen-room" class="screen card" hidden>
+      <h2>Private room</h2>
+      <p class="muted">Send this code to a friend:</p>
+      <div class="code-row">
+        <input id="room-code" class="room-code" readonly value="" aria-label="Room code">
+        <button type="button" id="room-copy" class="secondary">Copy</button>
+      </div>
+      <p id="room-status" class="muted" role="status">Creating room...</p>
+      <button type="button" id="room-cancel" class="secondary">Cancel</button>
+    </section>
+
+    <section id="screen-result" class="screen card" hidden>
+      <h1 id="result-title"></h1>
+      <p id="result-score" class="result-score"></p>
+      <p id="result-status" class="muted" role="status"></p>
+      <button type="button" id="result-again">Play again</button>
+      <button type="button" id="result-menu" class="secondary">Back to menu</button>
     </section>
 
     <section id="screen-game" class="screen" hidden>

@@ -1,6 +1,6 @@
 // M1: server entry. Creates the Express app and HTTP server, attaches
-// Socket.IO and starts listening. P2: every socket must be logged in; there is
-// still one hard-coded room until the P3 gateway and matchmaking.
+// Socket.IO and starts listening. Every socket must be logged in; the M3
+// gateway then routes matchmaking, rooms and game input.
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -11,15 +11,15 @@ import { connectDb, disconnectDb, isDbUp } from './core/db.js';
 import { logger } from './core/logger.js';
 import { errorHandler, notFound } from './core/errors.js';
 import { applySecurity } from './core/security.js';
-import { attachOfflineRoom } from './game/offlineRoom.js';
 import { createAuthRouter } from './auth/auth.routes.js';
 import { createSocketAuth, disconnectUserSockets } from './gateway/authMiddleware.js';
+import { attachGateway } from './gateway/socket.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
 export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
   const app = express();
-  applySecurity(app);
+  applySecurity(app, { isProduction });
 
   app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, onLogout }));
 
@@ -36,8 +36,8 @@ export function createApp({ jwtSecret, isProduction = false, onLogout } = {}) {
 }
 
 // App, HTTP server and Socket.IO wired together, not yet listening.
-// `loadUser` and `roomOptions` are for tests.
-export function createServer(config, { loadUser, roomOptions } = {}) {
+// `loadUser`, `roomOptions` and `registryOptions` are for tests.
+export function createServer(config, { loadUser, roomOptions, registryOptions } = {}) {
   let io = null;
   const app = createApp({
     jwtSecret: config.jwtSecret,
@@ -49,15 +49,15 @@ export function createServer(config, { loadUser, roomOptions } = {}) {
   io = new Server(server, { maxHttpBufferSize: 1024 });
   io.engine.use(cookieParser());
   io.use(createSocketAuth({ jwtSecret: config.jwtSecret, ...(loadUser && { loadUser }) }));
-  const room = attachOfflineRoom(io, { C: config.game, roomOptions });
-  return { app, server, io, room };
+  const gateway = attachGateway(io, { C: config.game, roomOptions, registryOptions });
+  return { app, server, io, gateway };
 }
 
 export async function start() {
   const config = loadConfig();
   await connectDb(config.mongodbUri);
 
-  const { app, server, io, room } = createServer(config);
+  const { app, server, io, gateway } = createServer(config);
 
   await new Promise((resolve) => server.listen(config.port, resolve));
   logger.info(`Listening on http://localhost:${server.address().port} (${config.nodeEnv})`);
@@ -68,7 +68,7 @@ export async function start() {
     shuttingDown = true;
     logger.info(`${signal} received, shutting down`);
     try {
-      room.dispose();
+      gateway.dispose();
       await io.close(); // also closes the HTTP server
       await disconnectDb();
       process.exit(0);
