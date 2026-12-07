@@ -49,6 +49,17 @@ export function createRoomRegistry({
     if (rooms.get(entry.code) === entry && !attached(entry).some(isConnected)) close(entry.code, 'idle');
   }
 
+  // After a forfeit, the loser leaving or dropping only detaches them: the
+  // winner stays on the result screen until they leave or the idle timer.
+  function detachForfeitLoser(entry, userId) {
+    const { room } = entry;
+    if (room.phase !== PHASES.ENDED || !room.lastResult?.forfeit) return false;
+    if (room.sideOf(userId) === room.lastResult.winner) return false;
+    userRoom.delete(userId);
+    closeIfNobodyHere(entry);
+    return true;
+  }
+
   function create(type, members, phase) {
     const code = uniqueCode((c) => rooms.has(c), genCode);
     const entry = { code, type, creatorId: members[0], members: [...members], room: null, idleTimer: null };
@@ -130,6 +141,7 @@ export function createRoomRegistry({
     leave(userId) {
       const entry = this.roomOf(userId);
       if (!entry) return false;
+      if (detachForfeitLoser(entry, userId)) return true;
       if (!entry.room.inMatch) return close(entry.code, 'opponent_left', userId);
       entry.room.forfeit(userId);
       userRoom.delete(userId);
@@ -142,6 +154,7 @@ export function createRoomRegistry({
     disconnect(userId) {
       const entry = this.roomOf(userId);
       if (!entry) return false;
+      if (detachForfeitLoser(entry, userId)) return true;
       if (!entry.room.inMatch) return close(entry.code, 'opponent_left', userId);
       // If both players end up away, the first deadline ends the match and
       // onEnded deletes the room (nobody is connected).

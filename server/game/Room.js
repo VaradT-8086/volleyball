@@ -183,14 +183,14 @@ export class Room {
   forfeit(id) {
     const side = this.sideOf(id);
     if (!side || !this.inMatch) return false;
-    this.end(otherSide(side), { forfeit: true });
+    this.end(otherSide(side), { forfeit: 'left' });
     return true;
   }
 
   // The first player to drop loses when their deadline passes.
   armDeadline() {
     const [side, at] = [...this.away].sort((a, b) => a[1] - b[1])[0];
-    this.setPhaseTimer(() => this.end(otherSide(side), { forfeit: true }), Math.max(0, at - this.now()));
+    this.setPhaseTimer(() => this.end(otherSide(side), { forfeit: 'timeout' }), Math.max(0, at - this.now()));
   }
 
   startCountdown() {
@@ -240,6 +240,9 @@ export class Room {
     }, this.C.POINT_PAUSE_MS);
   }
 
+  // `forfeit` is false for a normal end, or the reason the loser forfeited:
+  // 'left' (deliberate leave or Log out) or 'timeout' (rejoin window ran out).
+  // match:end carries `forfeit: true` and that `reason`.
   end(won, { forfeit = false } = {}) {
     this.phase = PHASES.ENDED;
     this.winner = won;
@@ -247,10 +250,12 @@ export class Room {
     this.pendingServe = null;
     this.loop.stop();
     this.clearPhaseTimer();
-    this.lastResult = { score: { ...this.score }, winner: won, forfeit };
+    this.lastResult = forfeit
+      ? { score: { ...this.score }, winner: won, forfeit: true, reason: forfeit }
+      : { score: { ...this.score }, winner: won, forfeit: false };
     this.broadcastState();
     this.broadcast('match:end', { ...this.lastResult, score: { ...this.score } });
-    this.onEnded(won, forfeit);
+    this.onEnded(won, Boolean(forfeit));
   }
 
   setPhaseTimer(fn, ms) {

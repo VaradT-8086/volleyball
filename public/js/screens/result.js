@@ -5,6 +5,12 @@
 // match:end again if the room is still there.
 import { emit, listen, noticeText } from '../net/socket.js';
 
+// Why a forfeit happened, from the winner's or the loser's side.
+const FORFEIT_TEXT = {
+  won: { left: 'Your opponent left the match.', timeout: "Your opponent didn't come back in time." },
+  lost: { left: 'You left the match.', timeout: 'You were disconnected for too long.' },
+};
+
 export function createResultScreen({ go }) {
   const el = document.getElementById('screen-result');
   const title = document.getElementById('result-title');
@@ -38,8 +44,8 @@ export function createResultScreen({ go }) {
       const won = result.winner === m.side;
       title.textContent = won ? 'You win!' : 'You lose';
       score.textContent = `${mine} : ${theirs}`; // your score first
-      if (result.forfeit) resultText = won ? 'Your opponent left the match.' : 'You left the match.';
-      else resultText = `against ${m.opponent.username}`;
+      resultText = result.forfeit ? FORFEIT_TEXT[won ? 'won' : 'lost'][result.reason] : null;
+      resultText ??= `against ${m.opponent.username}`;
       status.textContent = resultText;
       again.disabled = false;
       again.hidden = Boolean(result.forfeit);

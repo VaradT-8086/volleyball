@@ -144,7 +144,7 @@ describe('socket auth (gateway/authMiddleware.js)', { timeout: 180_000 }, () => 
       .set('Cookie', cookieA)
       .send({});
     assert.equal(res.status, 204);
-    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true });
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'left' });
     assert.equal(paused, false);
   });
 });

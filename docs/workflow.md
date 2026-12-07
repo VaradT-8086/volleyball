@@ -532,7 +532,7 @@ sequenceDiagram
 4. On rejoin: send the state, run a 3-second countdown for both, then resume.
 5. If the deadline passes: `ended` with `forfeit: true`, and the player who left gets the loss.
 6. If both players are gone: the room is deleted at the deadline. If points were played, the player who left first gets the loss.
-7. A deliberate leave (Esc → Leave match, Back to menu, Log out) during `countdown`, `playing`, `point_pause` or `paused` is a forfeit at once: `ended` with `forfeit: true`, the leaver loses and is free to queue again, and the other player sees the result ("Your opponent left the match."). There is no rematch after a forfeit.
+7. A deliberate leave (Esc → Leave match, Back to menu, Log out) during `countdown`, `playing`, `point_pause` or `paused` is a forfeit at once: `ended` with `forfeit: true`, the leaver loses and is free to queue again, and the other player sees the result ("Your opponent left the match."). There is no rematch after a forfeit. After a forfeit the loser leaving or disconnecting only detaches them: the winner stays on the result screen until they leave or the room's 2-minute idle timeout.
 8. Only those four phases pause. A disconnect in `waiting_opponent` deletes the creator's room; in `waiting_ready` or `ended` the room is closed and the other player gets `room:closed { reason: "opponent_left" }`. A player who lost by timeout can still reconnect into the `ended` room during its 2-minute idle window and see the result.
 9. If the same user connects again while their match is running (a second tab or device), the new socket takes the seat: the room pauses and resumes at once (`match:paused`, then `match:resumed`), and both players get a 3-second countdown.
 10. The client reconnects on its own for about 30 seconds after a lost connection; reloading the page also rejoins.
@@ -591,7 +591,7 @@ Every handler checks `room.phase` first and ignores events that phase does not a
 | `input` | C→S | `seq`, `left`, `right`, `jump` | `countdown`, `playing`, `point_pause` |
 | `state` | S→C | see 3.7 | every tick unless paused |
 | `match:paused` / `match:resumed` | S→C | `who` (the side that dropped: `left` or `right`), `secondsLeft` / none | opponent dropped / back |
-| `match:end` | S→C | `score`, `winner`, `forfeit`, `yourStats` | match over |
+| `match:end` | S→C | `score`, `winner`, `forfeit`, `reason` (only when `forfeit` is true: `left` for a deliberate leave or Log out, `timeout` when the rejoin window ran out), `yourStats` | match over |
 | `room:closed` | S→C | `reason`: `opponent_left` or `idle` | the other player left, or the room was idle |
 | `rematch` | C→S | none | `ended` |
 | `leave` | C→S | none | any room phase |
@@ -829,7 +829,8 @@ Items noticed in earlier phases that belong to a later one.
 
 - Fill `rank` in `GET /api/auth/me` (currently `null`).
 - Decide ranking by wins or by Elo.
-- Record forfeits: P4 ends the match with `match:end { forfeit: true, winner }` (timeout or deliberate leave); `recordMatch` must count it as a loss for the leaver.
+- Record forfeits: P4 ends the match with `match:end { forfeit: true, reason, winner }` (timeout or deliberate leave); `recordMatch` must count it as a loss for the leaver.
+- The `Match` record should store the forfeit reason (`left` or `timeout`) next to `forfeit` (4.2).
 
 ### P6
 

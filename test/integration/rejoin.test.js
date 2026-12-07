@@ -140,14 +140,35 @@ describe('disconnect, rejoin and forfeit (workflow.md 3.10)', { timeout: 60_000 
     const { a, b, fb, entry } = await match();
     const end = next(b, 'match:end', () => true, 3000);
     a.disconnect();
-    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true });
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'timeout' });
 
     const a2 = await player(a.n, ['match:found', 'match:end']);
     await a2.waits['match:found'];
-    assert.deepEqual(await a2.waits['match:end'], { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true });
+    assert.deepEqual(await a2.waits['match:end'], { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'timeout' });
     assert.equal(entry.room.phase, 'ended');
+
+    // The loser pressing Back to menu only detaches them: the winner stays.
+    const bClosed = none(b, 'room:closed', 400);
     a2.emit('leave');
     await waitFor(() => gateway.registry.roomOf(a.userId) === null);
+    assert.equal(await bClosed, true, 'no room:closed for the winner');
+    assert.equal(gateway.registry.roomOf(b.userId), entry, 'the winner is still on the result');
+    a2.emit('queue:join');
+    await waitFor(() => gateway.queue.has(a.userId));
+    a2.emit('queue:leave');
+  });
+
+  test('after a forfeit by leaving, the loser disconnecting does not close the room for the winner', async () => {
+    const { a, b, fb, entry } = await match();
+    const end = next(b, 'match:end');
+    a.emit('leave');
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'left' });
+    const bClosed = none(b, 'room:closed', 400);
+    a.disconnect();
+    assert.equal(await bClosed, true);
+    assert.equal(gateway.registry.roomOf(b.userId), entry);
+    b.emit('leave'); // the winner's Back to menu closes it
+    await waitFor(() => gateway.registry.get(entry.code) === null);
   });
 
   test('another account cannot take the seat', async () => {

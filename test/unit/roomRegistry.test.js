@@ -255,7 +255,7 @@ describe('roomRegistry (P4: pause, rejoin, forfeit)', () => {
     assert.equal(c.registry.leave('alice'), true);
     assert.equal(c.room.phase, PHASES.ENDED);
     const end = c.toRoom.find((m) => m.event === 'match:end').payload;
-    assert.deepEqual(end, { score: { left: 0, right: 0 }, winner: 'right', forfeit: true });
+    assert.deepEqual(end, { score: { left: 0, right: 0 }, winner: 'right', forfeit: true, reason: 'left' });
     assert.equal(c.registry.roomOf('alice'), null, 'alice can queue again');
     assert.equal(c.registry.roomOf('bob'), c.entry, 'bob sees the result');
     assert.deepEqual(c.toUser, [], 'no room:closed for bob');
@@ -278,7 +278,7 @@ describe('roomRegistry (P4: pause, rejoin, forfeit)', () => {
     const c = inMatch();
     c.registry.disconnect('bob');
     c.offline.add('bob');
-    c.room.end('left', { forfeit: true }); // what bob's deadline does
+    c.room.end('left', { forfeit: 'timeout' }); // what bob's deadline does
     assert.equal(c.registry.roomOf('bob'), c.entry, 'still mapped for the 2-minute idle window');
     c.offline.delete('bob');
     assert.equal(c.registry.rejoin('bob'), c.entry);
@@ -287,13 +287,39 @@ describe('roomRegistry (P4: pause, rejoin, forfeit)', () => {
     assert.equal(c.registry.get(c.entry.code), null);
   });
 
+  test('after a forfeit the loser leaving only detaches them; the winner stays until idle', () => {
+    for (const how of ['leave', 'disconnect']) {
+      const c = inMatch();
+      c.registry.disconnect('bob');
+      c.room.end('left', { forfeit: 'timeout' }); // bob's deadline
+      c.registry.rejoin('bob'); // bob comes back to see the result
+      assert.equal(c.registry[how]('bob'), true, how);
+      assert.equal(c.registry.roomOf('bob'), null, how);
+      assert.equal(c.registry.roomOf('alice'), c.entry, `${how}: winner still on the result`);
+      assert.deepEqual(c.toUser, [], `${how}: no room:closed for the winner`);
+      c.clock.advance(ENDED_IDLE_MS);
+      assert.equal(c.registry.get(c.entry.code), null, how);
+      assert.deepEqual(c.toUser, [{ userId: 'alice', event: 'room:closed', payload: { reason: 'idle' } }], how);
+    }
+  });
+
+  test('after a forfeit the winner leaving closes the room as usual', () => {
+    const c = inMatch();
+    c.registry.disconnect('bob');
+    c.room.end('left', { forfeit: 'timeout' });
+    c.registry.rejoin('bob');
+    c.registry.leave('alice');
+    assert.equal(c.registry.get(c.entry.code), null);
+    assert.deepEqual(c.toUser, [{ userId: 'bob', event: 'room:closed', payload: { reason: 'opponent_left' } }]);
+  });
+
   test('both players gone: the room is deleted when the match ends', () => {
     const c = inMatch();
     c.registry.disconnect('alice');
     c.registry.disconnect('bob');
     c.offline.add('alice');
     c.offline.add('bob');
-    c.room.end('right', { forfeit: true }); // the first deadline
+    c.room.end('right', { forfeit: 'timeout' }); // the first deadline
     assert.equal(c.registry.get(c.entry.code), null);
     assert.equal(c.registry.roomOf('alice'), null);
     assert.deepEqual(c.toUser, []);

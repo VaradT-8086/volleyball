@@ -262,7 +262,7 @@ describe('matchmaking and rooms over Socket.IO (gateway/socket.js)', { timeout: 
     await startCountdown(a, b);
     const end = next(b, 'match:end');
     a.emit('leave');
-    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true });
+    assert.deepEqual(await end, { score: { left: 0, right: 0 }, winner: fb.side, forfeit: true, reason: 'left' });
     assert.equal(gateway.registry.roomOf(a.userId), null);
     assert.equal(gateway.registry.roomOf(b.userId)?.code, roomCode, 'b stays on the result');
     a.emit('queue:join');
