@@ -123,7 +123,7 @@ Purpose: pair players through the queue or a private code, and own room lifetime
 Files:
 
 - `server/matchmaking/queue.js`: FIFO queue, `join`, `leave`, `tryPair()`
-- `server/matchmaking/roomCodes.js`: 6-character codes from a 32-character alphabet, validation
+- `server/matchmaking/roomCodes.js`: 6-character codes from a 31-character alphabet, validation
 - `server/matchmaking/roomRegistry.js`: `roomCode -> Room`, `userId -> roomCode`, idle cleanup timers
 
 ### M5. Game engine
@@ -426,7 +426,7 @@ Log out: `POST /api/auth/logout` clears the cookie and closes the user's socket.
 
 ### 3.5 Private rooms (F4)
 
-Create: `room:create` → the server makes a 6-character code from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no `I`, `L`, `O`, `0` or `1`; about 1 billion codes), retries on collision, and replies `room:created { roomCode }`. The client shows the code with a Copy button. Empty rooms are deleted after 10 minutes.
+Create: `room:create` → the server makes a 6-character code from `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (31 characters: no `I`, `L`, `O`, `0` or `1`; about 887 million codes), retries on collision, and replies `room:created { roomCode }`. The client shows the code with a Copy button. Empty rooms are deleted after 10 minutes.
 
 Join: `room:join { roomCode }` → the server checks, in order:
 
@@ -492,7 +492,7 @@ Server-wide defences:
 | Claiming a win or editing stats | Only `stats.service` writes results, called by the room at `ended`; no client event or REST endpoint writes stats |
 | Flooding or huge messages | Rate limits, strike counter, `maxHttpBufferSize` of 1 KB |
 | Replaying old inputs | Increasing `seq` |
-| Guessing room codes | About 1 billion codes and 5 tries per minute |
+| Guessing room codes | About 887 million codes and 5 tries per minute |
 | Playing both sides | One socket per user; a user is never paired with themselves |
 | Stealing a login | `httpOnly` cookie (no JavaScript access), `SameSite=Strict`, 24 h JWT, HTTPS in production |
 | Brute-forcing passwords | bcrypt plus login rate limits |
