@@ -5,24 +5,9 @@
 // records, never from a message.
 import { GAME } from '../core/config.js';
 import { Room } from './Room.js';
+import { isValidInput } from '../gateway/schemas.js';
 
 const ROOM = 'offline';
-const INPUT_KEYS = ['jump', 'left', 'right', 'seq'];
-
-// Exact shape of `input { seq, left, right, jump }`: no more, no fewer fields.
-export function isValidInput(msg) {
-  if (msg === null || typeof msg !== 'object' || Array.isArray(msg)) return false;
-  if (Object.getPrototypeOf(msg) !== Object.prototype) return false;
-  const keys = Object.keys(msg).sort();
-  if (keys.length !== INPUT_KEYS.length || keys.some((k, i) => k !== INPUT_KEYS[i])) return false;
-  return (
-    Number.isSafeInteger(msg.seq) &&
-    msg.seq >= 0 &&
-    typeof msg.left === 'boolean' &&
-    typeof msg.right === 'boolean' &&
-    typeof msg.jump === 'boolean'
-  );
-}
 
 export function attachOfflineRoom(io, { C = GAME, roomOptions = {} } = {}) {
   const room = new Room({
