@@ -3,7 +3,7 @@ import express from 'express';
 import { AppError } from '../core/errors.js';
 import { createLimiter } from './rateLimit.js';
 import { requireAuth } from './requireAuth.js';
-import { parseCredentials, parsePasswordChange, validatePassword } from './validators.js';
+import { parseCredentials, parsePasswordBody, parsePasswordChange, validatePassword } from './validators.js';
 import { signToken } from './token.js';
 import { toPublic } from './user.model.js';
 import * as auth from './auth.service.js';
@@ -21,8 +21,8 @@ export const LIMITS = Object.freeze({
 
 const rateLimited = () => new AppError('rate_limited', 429);
 
-// Auth POSTs must be JSON: a cross-site form cannot send that without CORS,
-// which is off. Extra CSRF protection on top of SameSite=Strict.
+// Auth POSTs and DELETEs must be JSON: a cross-site form cannot send that
+// without CORS, which is off. Extra CSRF protection on top of SameSite=Strict.
 function requireJson(req, _res, next) {
   if (!req.is('application/json')) return next(new AppError('unsupported_media_type', 415));
   return next();
@@ -31,10 +31,12 @@ function requireJson(req, _res, next) {
 // `rankOf(stats)` gives the player's leaderboard rank, or null (M8 supplies it).
 // `endSessions(userId)` takes the user out of the queue, forfeits a match in
 // progress (waiting for that result to be saved) and closes all their sockets.
+// `onAccountDeleted(userId)` runs after a user is deleted (M8 clears its cache).
 export function createAuthRouter({
   jwtSecret,
   isProduction = false,
   endSessions = async () => {},
+  onAccountDeleted = () => {},
   now = Date.now,
   rankOf = async () => null,
 }) {
@@ -53,7 +55,7 @@ export function createAuthRouter({
     });
 
   const router = express.Router();
-  router.use((req, res, next) => (req.method === 'POST' ? requireJson(req, res, next) : next()));
+  router.use((req, res, next) => (['POST', 'DELETE'].includes(req.method) ? requireJson(req, res, next) : next()));
   // Open to a session that must change its password (admin reset); other
   // routes that need a login use plain requireAuth(jwtSecret).
   const authenticatedOrMustChange = requireAuth(jwtSecret, { allowPasswordChange: true });
@@ -104,6 +106,23 @@ export function createAuthRouter({
     setCookie(res, user);
     await endSessions(req.user.id);
     res.json(account(user));
+  });
+
+  // Delete account (workflow.md M2, 3.2). The match in progress is forfeited
+  // and saved while the user still exists; then the user is deleted. Saved
+  // matches keep the username they stored, and the username is free again.
+  router.delete('/account', requireAuth(jwtSecret), async (req, res) => {
+    if (!passwordLimit.hit(`delete:${req.user.id}`)) throw rateLimited();
+    const { password } = parsePasswordBody(req.body);
+    await auth.checkPassword(req.user.id, password);
+    await endSessions(req.user.id);
+    await auth.deleteAccount(req.user.id);
+    // A socket that connected in between is refused from now on (no user);
+    // close it too.
+    await endSessions(req.user.id);
+    onAccountDeleted(req.user.id);
+    res.clearCookie(COOKIE, cookieOptions);
+    res.status(204).end();
   });
 
   router.get('/me', authenticatedOrMustChange, async (req, res) => {

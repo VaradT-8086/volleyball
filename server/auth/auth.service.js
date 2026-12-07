@@ -59,6 +59,10 @@ export async function changePassword(userId, newPassword) {
   return user;
 }
 
+export async function deleteAccount(userId) {
+  await User.deleteOne({ _id: userId });
+}
+
 export async function getUserById(id) {
   if (!mongoose.isValidObjectId(id)) return null;
   return User.findById(id);

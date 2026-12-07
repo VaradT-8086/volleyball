@@ -33,7 +33,14 @@ export function createApp({
   const app = express();
   applySecurity(app, { isProduction });
 
-  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, endSessions, now, rankOf: leaderboard.rankOf }));
+  app.use('/api/auth', createAuthRouter({
+      jwtSecret,
+      isProduction,
+      endSessions,
+      now,
+      rankOf: leaderboard.rankOf,
+      onAccountDeleted: () => leaderboard.invalidate(),
+    }));
   app.use('/api', createLeaderboardRouter({ leaderboard }));
 
   app.get('/health', (_req, res) => {
