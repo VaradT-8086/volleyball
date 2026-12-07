@@ -31,17 +31,19 @@ export function createRoomScreen({ go }) {
 
   return {
     el,
-    show() {
+    // `roomCode` is given when we are back in a room we already have.
+    show({ roomCode: existing } = {}) {
       code.value = '';
       copy.textContent = 'Copy';
       copy.disabled = true;
       status.textContent = 'Creating room...';
+      const created = (roomCode) => {
+        code.value = roomCode;
+        copy.disabled = false;
+        status.textContent = 'Waiting for opponent…';
+      };
       off = listen({
-        'room:created': ({ roomCode }) => {
-          code.value = roomCode;
-          copy.disabled = false;
-          status.textContent = 'Waiting for opponent…';
-        },
+        'room:created': ({ roomCode }) => created(roomCode),
         'match:found': (match) => go('game', { match }),
         'room:closed': ({ reason } = {}) => go('menu', { notice: reason }),
         error: ({ code: errorCode } = {}) => {
@@ -49,7 +51,8 @@ export function createRoomScreen({ go }) {
           go('menu', { notice: errorCode });
         },
       });
-      emit('room:create');
+      if (existing) created(existing);
+      else emit('room:create');
     },
     hide() {
       off?.();

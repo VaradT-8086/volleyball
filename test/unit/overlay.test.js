@@ -18,3 +18,15 @@ test('once seated in waiting_ready: Press Enter, then Ready', () => {
 test('a message always wins', () => {
   assert.deepEqual(overlayLines(null, { message: 'Disconnected', subMessage: 'x' }), ['Disconnected', 'x']);
 });
+
+test('reconnecting or stale shows Reconnecting...', () => {
+  assert.deepEqual(overlayLines(state('playing'), { side: 'left', reconnecting: true }), ['Reconnecting...']);
+  assert.deepEqual(overlayLines(state('playing'), { side: 'left', stale: true }), ['Reconnecting...']);
+  assert.deepEqual(overlayLines(state('playing'), { side: 'left' }), []);
+});
+
+test('paused counts down the rejoin window', () => {
+  const lines = overlayLines(state('paused'), { side: 'left', pausedUntil: 10_500, now: 1000 });
+  assert.deepEqual(lines, ['Opponent disconnected', 'Waiting for opponent (10 s)']);
+  assert.equal(overlayLines(state('paused'), { side: 'left', pausedUntil: 0, now: 5 })[1], 'Waiting for opponent (0 s)');
+});

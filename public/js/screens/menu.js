@@ -62,6 +62,8 @@ export function createMenuScreen({ go }) {
     off?.();
     off = listen({
       'match:found': (match) => go('game', { match }),
+      // Our private room from another tab or device (replaced socket).
+      'room:created': ({ roomCode }) => go('room', { roomCode }),
       error: ({ code } = {}) => {
         if (code === 'logged_in_elsewhere' || code === 'unauthorized') return; // main.js
         error.textContent = noticeText(code);

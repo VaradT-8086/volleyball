@@ -38,30 +38,48 @@ const screens = {
   result: createResultScreen({ go }),
 };
 
-// Screens that need the socket; losing it there sends the player to the menu.
-const ONLINE_SCREENS = new Set(['queue', 'room', 'game', 'result']);
+// Screens that need the socket. After a dropped connection the game and
+// result screens wait for Socket.IO to reconnect (the server keeps the seat);
+// the queue and room screens go back to the menu (the server has already
+// taken the player out of the queue or deleted the waiting room).
+const WAITS_FOR_RECONNECT = new Set(['game', 'result']);
+const ONLINE_SCREENS = new Set(['queue', 'room', ...WAITS_FOR_RECONNECT]);
 
-setGlobalHandlers({
-  connect_error: (err) => {
-    closeSocket();
-    if (err.message === 'unauthorized') go('login', { message: 'Please log in again.' });
-    else if (ONLINE_SCREENS.has(currentName)) go('menu', { notice: 'disconnected', connect: false });
-  },
-  error: ({ code } = {}) => {
-    if (code === 'unauthorized') {
+setGlobalHandlers(
+  {
+    connect_error: (err) => {
+      // Anything else is retried by Socket.IO; giving up is reconnect_failed.
+      if (err.message !== 'unauthorized') return;
       closeSocket();
-      go('login', { message: 'You were logged out.' });
-    } else if (code === 'logged_in_elsewhere') {
-      // Do not reconnect on our own, or two tabs would keep closing each other.
+      go('login', { message: 'Please log in again.' });
+    },
+    error: ({ code } = {}) => {
+      if (code === 'unauthorized') {
+        closeSocket();
+        go('login', { message: 'You were logged out.' });
+      } else if (code === 'logged_in_elsewhere') {
+        // Do not reconnect on our own, or two tabs would keep closing each other.
+        closeSocket();
+        go('menu', { notice: code, connect: false });
+      }
+    },
+    disconnect: (reason) => {
+      if (reason === 'io server disconnect') {
+        // The server closed us and Socket.IO will not retry.
+        closeSocket();
+        if (ONLINE_SCREENS.has(currentName)) go('menu', { notice: 'disconnected', connect: false });
+      } else if (ONLINE_SCREENS.has(currentName) && !WAITS_FOR_RECONNECT.has(currentName)) {
+        go('menu', { notice: 'disconnected' });
+      }
+    },
+  },
+  {
+    reconnectFailed: () => {
       closeSocket();
-      go('menu', { notice: code, connect: false });
-    }
+      if (ONLINE_SCREENS.has(currentName)) go('menu', { notice: 'disconnected', connect: false });
+    },
   },
-  disconnect: () => {
-    closeSocket();
-    if (ONLINE_SCREENS.has(currentName)) go('menu', { notice: 'disconnected', connect: false });
-  },
-});
+);
 
 for (const link of document.querySelectorAll('[data-go]')) {
   link.addEventListener('click', () => go(link.dataset.go));
