@@ -28,7 +28,9 @@ export const GAME = Object.freeze({
   COUNTDOWN_MS: 3000,
   INPUT_HEARTBEAT_MS: 100, // client resends its key state this often
   REJOIN_WINDOW_MS: 30000,
-  INTERP_DELAY_MS: 100,
+  INTERP_DELAY_MS: 100, // client: render this far behind the newest state
+  STALE_MS: 250, // client: no new state for this long shows "Reconnecting..."
+  PING_INTERVAL_MS: 2000, // client: ping_check every 2 s
   INPUT_RATE_LIMIT: 60, // per second per socket
   JOIN_RATE_LIMIT: 5, // per minute per user
   JWT_TTL: '24h',

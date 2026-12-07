@@ -8,3 +8,6 @@ export const NET_WIDTH = 8;
 export const PLAYER_RADIUS = 40;
 export const BALL_RADIUS = 17;
 export const INPUT_HEARTBEAT_MS = 100;
+export const INTERP_DELAY_MS = 100;
+export const STALE_MS = 250;
+export const PING_INTERVAL_MS = 2000;
