@@ -38,6 +38,27 @@ export async function login(username, password) {
   return user;
 }
 
+// The password of a logged-in user, for change password and delete account.
+// A wrong password is the same generic 401 as a failed login.
+export async function checkPassword(userId, password) {
+  const user = await User.findById(userId).select('+passwordHash');
+  if (!user) throw new AppError('unauthorized', 401);
+  if (!(await verifyPassword(password, user.passwordHash))) throw invalidCredentials();
+}
+
+// Saves a new password (already validated), clears mustChangePassword and
+// bumps tokenVersion, so every older session ends. Returns the updated user.
+export async function changePassword(userId, newPassword) {
+  const passwordHash = await hashPassword(newPassword);
+  const user = await User.findOneAndUpdate(
+    { _id: userId },
+    { $set: { passwordHash, mustChangePassword: false }, $inc: { tokenVersion: 1 } },
+    { returnDocument: 'after' },
+  );
+  if (!user) throw new AppError('unauthorized', 401);
+  return user;
+}
+
 export async function getUserById(id) {
   if (!mongoose.isValidObjectId(id)) return null;
   return User.findById(id);

@@ -3,7 +3,7 @@ import express from 'express';
 import { AppError } from '../core/errors.js';
 import { createLimiter } from './rateLimit.js';
 import { requireAuth } from './requireAuth.js';
-import { parseCredentials } from './validators.js';
+import { parseCredentials, parsePasswordChange, validatePassword } from './validators.js';
 import { signToken } from './token.js';
 import { toPublic } from './user.model.js';
 import * as auth from './auth.service.js';
@@ -16,6 +16,7 @@ export const LIMITS = Object.freeze({
   register: { limit: 5, windowMs: 60 * MINUTE }, // per IP, every attempt
   loginIp: { limit: 10, windowMs: 15 * MINUTE }, // per IP, every attempt
   loginUser: { limit: 5, windowMs: 15 * MINUTE }, // per username, failures only
+  password: { limit: 5, windowMs: 15 * MINUTE }, // per user and action, every attempt
 });
 
 const rateLimited = () => new AppError('rate_limited', 429);
@@ -42,6 +43,7 @@ export function createAuthRouter({
   const registerLimit = createLimiter({ ...LIMITS.register, now });
   const loginIpLimit = createLimiter({ ...LIMITS.loginIp, now });
   const loginUserLimit = createLimiter({ ...LIMITS.loginUser, now });
+  const passwordLimit = createLimiter({ ...LIMITS.password, now }); // keys: `${action}:${userId}`
 
   const cookieOptions = { httpOnly: true, sameSite: 'strict', secure: isProduction, path: '/' };
   const setCookie = (res, user) =>
@@ -83,6 +85,21 @@ export function createAuthRouter({
     res.clearCookie(COOKIE, cookieOptions);
     await endSessions(req.user.id);
     res.status(204).end();
+  });
+
+  // Change password (workflow.md M2, 3.2). The session that changed it gets a
+  // fresh cookie; every other session ends (tokenVersion), and all of the
+  // user's sockets are closed (the client reconnects with the new cookie).
+  router.post('/change-password', authenticated, async (req, res) => {
+    if (!passwordLimit.hit(`change:${req.user.id}`)) throw rateLimited();
+    const { currentPassword, newPassword } = parsePasswordChange(req.body);
+    await auth.checkPassword(req.user.id, currentPassword);
+    if (!validatePassword(newPassword)) throw new AppError('invalid_input', 400);
+    if (newPassword === currentPassword) throw new AppError('password_unchanged', 400);
+    const user = await auth.changePassword(req.user.id, newPassword);
+    setCookie(res, user);
+    await endSessions(req.user.id);
+    res.json({ ...toPublic(user), mustChangePassword: false });
   });
 
   router.get('/me', authenticated, async (req, res) => {

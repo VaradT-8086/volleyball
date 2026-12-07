@@ -22,11 +22,18 @@ import { createLeaderboardRouter } from './leaderboard/leaderboard.routes.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
-export function createApp({ jwtSecret, isProduction = false, endSessions, leaderboard = createLeaderboard() } = {}) {
+// `now` (tests) is the auth rate limiters' clock.
+export function createApp({
+  jwtSecret,
+  isProduction = false,
+  endSessions,
+  leaderboard = createLeaderboard(),
+  now = Date.now,
+} = {}) {
   const app = express();
   applySecurity(app, { isProduction });
 
-  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, endSessions, rankOf: leaderboard.rankOf }));
+  app.use('/api/auth', createAuthRouter({ jwtSecret, isProduction, endSessions, now, rankOf: leaderboard.rankOf }));
   app.use('/api', createLeaderboardRouter({ leaderboard }));
 
   app.get('/health', (_req, res) => {

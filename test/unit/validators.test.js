@@ -1,6 +1,12 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCredentials, validatePassword, validateUsername } from '../../server/auth/validators.js';
+import {
+  parseCredentials,
+  parsePasswordBody,
+  parsePasswordChange,
+  validatePassword,
+  validateUsername,
+} from '../../server/auth/validators.js';
 import { AppError } from '../../server/core/errors.js';
 
 const invalidInput = (err) => err instanceof AppError && err.code === 'invalid_input' && err.status === 400;
@@ -66,5 +72,36 @@ describe('parseCredentials', () => {
       username: 'b',
       password: 'short',
     });
+  });
+});
+
+describe('parsePasswordChange and parsePasswordBody', () => {
+  test('return the fields of an exact body', () => {
+    assert.deepEqual(parsePasswordChange({ currentPassword: 'a', newPassword: 'b' }), {
+      currentPassword: 'a',
+      newPassword: 'b',
+    });
+    assert.deepEqual(parsePasswordBody({ password: 'secret' }), { password: 'secret' });
+  });
+
+  test('reject extra, missing and wrongly typed fields', () => {
+    const bad = [
+      null,
+      [],
+      'x',
+      {},
+      { currentPassword: 'a' },
+      { currentPassword: 'a', newPassword: 'b', extra: 1 },
+      { currentPassword: 'a', newPassword: 5 },
+      { currentPassword: ['a'], newPassword: 'b' },
+      { currentPassword: 'a', newPassword: 'x'.repeat(1025) },
+      Object.assign(Object.create({ inherited: true }), { currentPassword: 'a', newPassword: 'b' }),
+    ];
+    for (const body of bad) {
+      assert.throws(() => parsePasswordChange(body), (err) => err.code === 'invalid_input' && err.status === 400);
+    }
+    for (const body of [null, {}, { password: 1 }, { password: 'a', username: 'b' }, ['a']]) {
+      assert.throws(() => parsePasswordBody(body), (err) => err.code === 'invalid_input');
+    }
   });
 });
