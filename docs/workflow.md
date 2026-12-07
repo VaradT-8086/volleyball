@@ -597,7 +597,7 @@ Starting values in `server/core/config.js`, tuned during P1 playtesting.
 | `GROUND_Y` / `NET_HEIGHT` | 400 / 120 | |
 | `NET_WIDTH` | 8 | |
 | `GRAVITY` | 0.6 | units per tick² |
-| `PLAYER_SPEED` / `JUMP_VELOCITY` | 6 / -12 | units per tick |
+| `PLAYER_SPEED` / `JUMP_VELOCITY` | 7 / -13 | units per tick; raised after P1 playtest (from 6 / -12) |
 | `PLAYER_RADIUS` / `BALL_RADIUS` | 40 / 17 | ball radius raised from 14 after the P1 playtest |
 | `BALL_MAX_SPEED` | 16 | units per tick |
 | `BALL_BOUNCE` | 0.9 | restitution off walls, ceiling and net |
