@@ -578,17 +578,24 @@ sequenceDiagram
     S->>S: phase = playing
 ```
 
-1. On a disconnect mid-match: pause the loop, freeze the score, start a 30-second deadline.
-2. The other player sees "Waiting for opponent (N s)".
+1. On a disconnect mid-match: start a 30-second deadline. If the player has pause budget left (step 12), pause the loop and freeze the score; otherwise the match plays on without them (step 12).
+2. The other player sees "Waiting for opponent (N s)", where N is the time until the pause ends: the earlier of the budget end and the deadline.
 3. Only the same account can rejoin. Logging in on another device also works, because the room is tied to the user, not the socket.
-4. On rejoin: send the state, run a 3-second countdown for both, then resume.
+4. On rejoin: send the state. If the match was paused for them, run a 3-second countdown for both, then resume. If it was playing on without them, they just play on (no countdown).
 5. If the deadline passes: `ended` with `forfeit: true`, and the player who left gets the loss.
-6. If both players are gone: the room is deleted at the deadline. If points were played, the player who left first gets the loss.
+6. If both players are gone, the match is paused whatever their budgets: nobody can score while nobody is present. This uses neither player's budget. The first deadline to pass ends the match (`timeout`, the player who left first loses), and the room is deleted because nobody is there. When one player comes back, the normal rules apply to the one still away: a pause if they have budget left, otherwise the match plays on.
 7. A deliberate leave (Esc → Leave match, Back to menu, Log out) during `countdown`, `playing`, `point_pause` or `paused` is a forfeit at once: `ended` with `forfeit: true`, the leaver loses and is free to queue again, and the other player sees the result ("Your opponent left the match."). There is no rematch after a forfeit. After a forfeit the loser leaving or disconnecting only detaches them: the winner stays on the result screen until they leave or the room's 2-minute idle timeout.
 8. Only those four phases pause. A disconnect in `waiting_opponent` deletes the creator's room; in `waiting_ready` or `ended` the room is closed and the other player gets `room:closed { reason: "opponent_left" }`. A player who lost by timeout can still reconnect into the `ended` room during its 2-minute idle window and see the result.
-9. If the same user connects again while their match is running (a second tab or device), the new socket takes the seat: the room pauses and resumes at once (`match:paused`, then `match:resumed`), and both players get a 3-second countdown.
+9. If the same user connects again while their match is running (a second tab or device), the new socket takes the seat. While their pause budget lasts, the room pauses and resumes at once (`match:paused`, then `match:resumed`), and both players get a 3-second countdown; this counts as one of their pauses. Without budget, only their `seq` count starts again: no pause and no countdown.
 10. The client reconnects on its own for about 30 seconds after a lost connection; reloading the page also rejoins.
 11. Removal for breaking the rules (3.8: rate limit or 10 strikes) is never a pause. In those four phases it is a forfeit at once, like a deliberate leave but with `reason: "kicked"`, and the removed player is out of the room. Outside a match it closes the room (`opponent_left`).
+12. Pause budget (P6), so nobody can stall a match by reloading or disconnecting over and over:
+    - Each player gets at most `PAUSE_LIMIT` (3) pauses and `PAUSE_BUDGET_MS` (60 s) of pause time in total per match. Only that player's own disconnects count, and only while the other player is present.
+    - A pause lasts at most 30 s and at most what is left of the budget. If the budget runs out during a pause, the match resumes with the normal countdown while the player is still away. Their 30 s deadline, counted from the disconnect, still applies.
+    - Once the budget is used up, a disconnect does not pause. The match keeps running, their blob gets no input (it stands still), and the opponent can score. The opponent gets `match:away` and sees "Opponent disconnected (no pauses left)".
+    - If they are not back within 30 s, they forfeit with `reason: "timeout"` as usual. If they come back, the opponent gets `match:back`, and the returning player just plays on and sees nothing special.
+    - The budget resets for a new match and for a rematch.
+    - A pause never changes the game: the loop is stopped, and physics only steps in `playing` and `point_pause`. Ball position and velocity, players and score are frozen through the pause and the resume countdown. A pause during `point_pause` keeps the owed serve (same side). A reload can never replay, cancel or award a point.
 ### 3.11 Match end, stats and rematch (F11, F12)
 
 1. The server sets `ended`, stops the loop, and records `endedAt`.
@@ -616,6 +623,7 @@ stateDiagram-v2
     point_pause --> paused: player disconnects
     countdown --> paused: player disconnects
     paused --> countdown: player rejoins
+    paused --> countdown: pause budget used up (player still away)
     paused --> ended: 30 s passed (forfeit)
     ended --> countdown: both rematch
     ended --> [*]: leave or 2 min idle
@@ -630,6 +638,8 @@ stateDiagram-v2
     point_pause --> ended: removed for breaking the rules (forfeit, kicked)
     paused --> ended: removed for breaking the rules (forfeit, kicked)
 ```
+
+A disconnect with no pause budget left (3.10 step 12) is not a transition: the match stays in `countdown`, `playing` or `point_pause` while that player is away. When both players are away the room is always `paused`.
 
 A player leaving, disconnecting or being removed in `waiting_ready` or `ended` closes the room, and the other player gets `room:closed { reason: "opponent_left" }`. During a match a disconnect pauses (3.10); a deliberate leave or a removal for breaking the rules (3.8) forfeits.
 
@@ -648,7 +658,8 @@ Every handler checks `room.phase` first and ignores events that phase does not a
 | `countdown` | S→C | `seconds` | before play, after rejoin |
 | `input` | C→S | `seq`, `left`, `right`, `jump` | `countdown`, `playing`, `point_pause` |
 | `state` | S→C | see 3.7 | every tick unless paused |
-| `match:paused` / `match:resumed` | S→C | `who` (the side that dropped: `left` or `right`), `secondsLeft` / none | opponent dropped / back |
+| `match:paused` / `match:resumed` | S→C | `who` (the side that dropped: `left` or `right`), `secondsLeft` (until the pause ends: the earlier of the pause-budget end and the forfeit deadline) / none | opponent dropped / back |
+| `match:away` / `match:back` | S→C | `who`, `secondsLeft` (until the forfeit deadline) / `who` | a player dropped with no pause budget left and the match plays on / they are back (P6, 3.10) |
 | `match:end` | S→C | `score`, `winner`, `forfeit`, `reason` (only when `forfeit` is true: `left` for a deliberate leave or Log out, `timeout` when the rejoin window ran out, `kicked` when the loser was removed for breaking the rules), `counted` (the result changed stats), `yourStats` (`{ wins, losses, matchesPlayed, pointsFor, pointsAgainst, rank }`, or `null` if the save failed or timed out) | match over, after the result is saved (3.11) |
 | `room:closed` | S→C | `reason`: `opponent_left` or `idle` | the other player left, or the room was idle |
 | `rematch` | C→S | none | `ended` |
@@ -680,6 +691,7 @@ Starting values in `server/core/config.js`, tuned during P1 playtesting.
 | `HIT_BOOST` | 0.5 | share of the player's velocity added to the ball on contact |
 | `POINTS_TO_WIN` / `WIN_BY` / `POINT_CAP` | 11 / 2 / 15 | |
 | `POINT_PAUSE_MS` / `REJOIN_WINDOW_MS` | 1500 / 30000 | |
+| `PAUSE_LIMIT` / `PAUSE_BUDGET_MS` | 3 / 60000 | pauses and total pause time per player per match (P6, 3.10) |
 | `COUNTDOWN_MS` | 3000 | |
 | `INTERP_DELAY_MS` | 100 | client |
 | `INPUT_HEARTBEAT_MS` | 100 | client resends its key state this often |
@@ -866,6 +878,7 @@ P6 adds (also in `test/cheating.test.js`; `npm run test:cheating` runs it on its
 - A token with an old `tokenVersion` is rejected.
 - A session that must change its password has its socket refused.
 - An old or replayed `seq` is ignored, and a rejoined client counts from 0 again.
+- A player who reloads 4 times in a row mid-match pauses it only 3 times. Staying away 30 s after that is still a timeout forfeit, saved with `reason: "timeout"`.
 
 `test/integration/origin.test.js` connects like a real browser (default transports, polling first, no Origin header): two such players pair through `queue:join`. Foreign and `"null"` Origins are refused, and `ALLOWED_ORIGINS` entries are accepted. All of these run on `mongodb-memory-server`, never Atlas.
 
@@ -951,6 +964,7 @@ Items noticed in earlier phases that belong to a later one.
 - ~~The `seq` check must reset when a player rejoins: the new client counts from 0, and the server already resets that side's `ack` to 0 on rejoin.~~ Done in P6: it resets on rejoin (including a replaced socket) and when a new match or rematch starts.
 - ~~Note the per-username lockout tradeoff: anyone can lock a username for 15 minutes by sending wrong passwords.~~ Done in P6: recorded as a known limit in 3.8.
 - ~~Strict schemas, rate limits, strikes, `seq` check, code audit, `test/cheating.test.js`.~~ Done in P6 (3.8, 5.4). Removal for breaking the rules is an immediate forfeit (`reason: "kicked"`).
+- Pause budget (added in P6): at most 3 pauses and 60 s of pause per player per match. After that a disconnect does not pause, and the match plays on until they return or time out. Both players away always pauses, using neither budget (3.10 step 12).
 - Still to do by hand: the full manual checklist (5.5) on two machines.
 
 ### P7

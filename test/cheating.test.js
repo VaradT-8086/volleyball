@@ -16,7 +16,9 @@ import { User } from '../server/auth/user.model.js';
 import { Match } from '../server/stats/match.model.js';
 
 const SECRET = 'test-secret-'.padEnd(64, 'x');
-const C = { ...GAME, COUNTDOWN_MS: 200 };
+// A shorter rejoin window so a timeout forfeit takes 1.5 s, not 30 s; the
+// rules are the same.
+const C = { ...GAME, COUNTDOWN_MS: 200, REJOIN_WINDOW_MS: 1500 };
 const PASSWORD = 'correct horse';
 const RECORD_TIMEOUT_MS = 10_000;
 const keys = (seq, k = {}) => ({ seq, left: false, right: false, jump: false, ...k });
@@ -456,6 +458,52 @@ describe('cheating (workflow.md 5.4)', { timeout: 300_000 }, () => {
     burst(queued, 45, (id) => queued.emit('ping_check', { id }));
     await kicked;
     await waitFor(() => !gateway.queue.has(queued.user.id) && gateway.presence.get(queued.user.id) === null);
+  });
+
+  test('reloading over and over cannot stall a match: 3 pauses, then it plays on; staying away is a timeout', async () => {
+    const { a, b, ua, ub, fb, entry } = await playing();
+    const { room } = entry;
+    const { matchId } = room;
+    room.scorePoint(fb.side); // one point played, so the match is saved
+    const paused = collect(b, 'match:paused');
+    const away = collect(b, 'match:away');
+    const back = collect(b, 'match:back');
+
+    // Reload 4 times in a row: the old socket closes, a new one connects.
+    let current = a;
+    for (let i = 1; i <= 4; i += 1) {
+      current.disconnect();
+      await waitFor(() => room.isAway(ua.id));
+      assert.equal(room.phase === 'paused', i <= 3, `reload ${i}`);
+      const fresh = rawClient(cookieOf(ua));
+      const found = next(fresh, 'match:found');
+      await next(fresh, 'connect');
+      await found;
+      await waitFor(() => !room.isAway(ua.id));
+      current = fresh;
+    }
+    await waitFor(() => room.phase === 'playing' || room.phase === 'point_pause');
+    assert.equal(paused.length, 3, 'only 3 pauses');
+    assert.equal(room.budget[room.sideOf(ua.id)].pauses, 3);
+    assert.equal(away.length, 1);
+    assert.equal(back.length, 1);
+
+    // Gone for good: no pause, and after the window a timeout forfeit.
+    const end = next(b, 'match:end', () => true, 10_000);
+    current.disconnect();
+    await waitFor(() => room.isAway(ua.id));
+    assert.notEqual(room.phase, 'paused');
+    assert.equal(paused.length, 3);
+    const result = await end;
+    assert.equal(result.forfeit, true);
+    assert.equal(result.reason, 'timeout');
+    assert.equal(result.winner, fb.side);
+
+    await waitFor(async () => (await Match.exists({ matchId })) !== null);
+    const saved = await Match.findOne({ matchId }).lean();
+    assert.equal(saved.reason, 'timeout');
+    assert.equal(String(saved.winnerId), ub.id);
+    assert.equal((await statsOf(ua)).losses, 1);
   });
 
   test('change password is limited to 5 attempts per 15 minutes per user', async () => {

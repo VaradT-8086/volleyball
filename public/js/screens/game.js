@@ -89,6 +89,7 @@ export function createGameScreen({ go }) {
       readySent: false,
       countdownEndsAt: 0,
       pausedUntil: 0,
+      opponentAway: false, // dropped with no pauses left; the match plays on
       reconnecting: false,
       stale: false,
       ping: null,
@@ -110,6 +111,7 @@ export function createGameScreen({ go }) {
         buffer.clear();
         setMatch(found);
         view.reconnecting = false;
+        view.opponentAway = false;
         newInput();
       },
       'match:paused': ({ secondsLeft }) => {
@@ -117,6 +119,13 @@ export function createGameScreen({ go }) {
       },
       'match:resumed': () => {
         view.pausedUntil = 0;
+      },
+      // The opponent dropped with no pause budget left (workflow.md 3.10).
+      'match:away': ({ who } = {}) => {
+        if (who && who !== view.side) view.opponentAway = true;
+      },
+      'match:back': ({ who } = {}) => {
+        if (who !== view.side) view.opponentAway = false;
       },
       'match:end': (result) => go('result', { match, result }),
       'room:closed': ({ reason } = {}) => go('menu', { notice: reason }),

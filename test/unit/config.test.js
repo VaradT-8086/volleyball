@@ -102,3 +102,8 @@ test('gateway limits match workflow.md section 3.14', () => {
   assert.equal(GAME.MAX_STRIKES, 10);
   assert.equal(GAME.JOIN_RATE_LIMIT, 5);
 });
+
+test('pause budget matches workflow.md section 3.14', () => {
+  assert.equal(GAME.PAUSE_LIMIT, 3);
+  assert.equal(GAME.PAUSE_BUDGET_MS, 60000);
+});

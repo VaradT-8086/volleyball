@@ -166,19 +166,16 @@ export function createRoomRegistry({
       return true;
     },
 
-    // The user has a new socket. A paused seat resumes; a running match they
-    // never left (replaced socket) gets the same pause-and-countdown so the
-    // new client starts in sync. Outside a match there is nothing to do.
+    // The user has a new socket. An away seat is taken back (a pause ends, or
+    // they just play on); a running match they never left (replaced socket)
+    // gets a pause-and-countdown while their pause budget lasts, so the new
+    // client starts in sync (workflow.md 3.10). Outside a match: nothing.
     rejoin(userId) {
       const entry = this.roomOf(userId);
       if (!entry) return null;
       const { room } = entry;
-      if (room.phase === PHASES.PAUSED) {
-        if (room.isAway(userId)) room.rejoin(userId);
-      } else if (room.inMatch) {
-        room.disconnect(userId);
-        room.rejoin(userId);
-      }
+      if (room.isAway(userId)) room.rejoin(userId);
+      else if (room.inMatch) room.reconnect(userId);
       return entry;
     },
 

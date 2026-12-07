@@ -1,5 +1,6 @@
 import { beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { GAME } from '../../server/core/config.js';
 import { PHASES, Room } from '../../server/game/Room.js';
 import { ENDED_IDLE_MS, WAITING_IDLE_MS, createRoomRegistry } from '../../server/matchmaking/roomRegistry.js';
 
@@ -217,6 +218,20 @@ describe('roomRegistry (P4: pause, rejoin, forfeit)', () => {
     assert.equal(c.registry.roomOf('alice'), c.entry, 'seat kept');
     assert.deepEqual(c.toUser, [], 'no room:closed');
     assert.ok(c.toRoom.some((m) => m.event === 'match:paused'));
+  });
+
+  test('a replaced socket pauses while the budget lasts, then only restarts the seq count', () => {
+    const c = inMatch();
+    const count = (event) => c.toRoom.filter((m) => m.event === event).length;
+    for (let i = 0; i < GAME.PAUSE_LIMIT; i += 1) c.registry.rejoin('alice'); // second tab or reload
+    assert.equal(count('match:paused'), GAME.PAUSE_LIMIT);
+    const countdowns = count('countdown');
+    c.room.ack.left = 7;
+    c.registry.rejoin('alice');
+    assert.equal(count('match:paused'), GAME.PAUSE_LIMIT, 'no 4th pause');
+    assert.equal(count('countdown'), countdowns, 'no countdown');
+    assert.equal(c.room.ack.left, 0);
+    assert.equal(c.room.phase, PHASES.COUNTDOWN);
   });
 
   test('a disconnect outside a match closes the room as before', () => {

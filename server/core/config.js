@@ -28,6 +28,8 @@ export const GAME = Object.freeze({
   COUNTDOWN_MS: 3000,
   INPUT_HEARTBEAT_MS: 100, // client resends its key state this often
   REJOIN_WINDOW_MS: 30000,
+  PAUSE_LIMIT: 3, // pauses per player per match (workflow.md 3.10)
+  PAUSE_BUDGET_MS: 60000, // total pause time per player per match
   INTERP_DELAY_MS: 100, // client: render this far behind the newest state
   STALE_MS: 250, // client: no new state for this long shows "Reconnecting..."
   PING_INTERVAL_MS: 2000, // client: ping_check every 2 s
