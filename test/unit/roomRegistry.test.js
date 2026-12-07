@@ -38,7 +38,7 @@ function fakeClock() {
 const stubLoop = () => ({ start() {}, stop() {} });
 const noTimers = { setTimeout: () => 0, clearTimeout() {} };
 
-function setup({ queued = new Set(), codes } = {}) {
+function setup({ queued = new Set(), codes, offline = new Set() } = {}) {
   const clock = fakeClock();
   const toUser = [];
   const toRoom = [];
@@ -49,12 +49,13 @@ function setup({ queued = new Set(), codes } = {}) {
     emitToRoom: (code, event, payload) => toRoom.push({ code, event, payload }),
     onClose: (code, members) => closed.push({ code, members }),
     isBusy: (userId) => queued.has(userId),
+    isConnected: (userId) => !offline.has(userId),
     createRoom: (opts) => new Room({ ...opts, random: () => 0.1, createLoop: stubLoop, timers: noTimers }),
     timers: clock.timers,
     now: clock.now,
     ...(codes && { genCode: () => codes[i++] }),
   });
-  return { registry, clock, toUser, toRoom, closed };
+  return { registry, clock, toUser, toRoom, closed, offline };
 }
 
 describe('roomRegistry', () => {
@@ -156,10 +157,8 @@ describe('roomRegistry', () => {
     assert.equal(ctx.registry.get(b.code), b, 'still there after the rematch started');
   });
 
-  test('leaving closes the room: the other player gets opponent_left, mappings cleared', () => {
-    const { code, room } = ctx.registry.createQueueRoom('alice', 'bob');
-    room.ready('alice');
-    room.ready('bob');
+  test('leaving before the match starts closes the room: the other player gets opponent_left', () => {
+    const { code } = ctx.registry.createQueueRoom('alice', 'bob');
     assert.equal(ctx.registry.leave('alice'), true);
     assert.equal(ctx.registry.get(code), null);
     assert.equal(ctx.registry.roomOf('alice'), null);
@@ -195,5 +194,134 @@ describe('roomRegistry', () => {
     assert.equal(ctx.registry.size, 0);
     ctx.clock.advance(WAITING_IDLE_MS);
     assert.deepEqual(ctx.toUser, []);
+  });
+});
+
+describe('roomRegistry (P4: pause, rejoin, forfeit)', () => {
+  // A queue room in countdown (alice left, bob right with random 0.1).
+  function inMatch(opts) {
+    const ctx = setup(opts);
+    const entry = ctx.registry.createQueueRoom('alice', 'bob');
+    entry.room.ready('alice');
+    entry.room.ready('bob');
+    assert.equal(entry.room.phase, PHASES.COUNTDOWN);
+    return { ...ctx, entry, room: entry.room };
+  }
+
+  test('a disconnect during a match pauses it and keeps both seats', () => {
+    const c = inMatch();
+    assert.equal(c.registry.disconnect('alice'), true);
+    assert.equal(c.room.phase, PHASES.PAUSED);
+    assert.equal(c.registry.roomOf('alice'), c.entry, 'seat kept');
+    assert.deepEqual(c.toUser, [], 'no room:closed');
+    assert.ok(c.toRoom.some((m) => m.event === 'match:paused'));
+  });
+
+  test('a disconnect outside a match closes the room as before', () => {
+    const c = setup();
+    const { code } = c.registry.createQueueRoom('alice', 'bob');
+    c.registry.disconnect('bob');
+    assert.equal(c.registry.get(code), null);
+    assert.deepEqual(c.toUser, [{ userId: 'alice', event: 'room:closed', payload: { reason: 'opponent_left' } }]);
+
+    const w = c.registry.createPrivate('carol');
+    c.registry.disconnect('carol');
+    assert.equal(c.registry.get(w.code), null, "the creator's waiting room is deleted");
+  });
+
+  test('rejoin resumes a paused seat; a running match restarts with a countdown', () => {
+    const c = inMatch();
+    c.registry.disconnect('bob');
+    assert.equal(c.registry.rejoin('bob'), c.entry);
+    assert.equal(c.room.phase, PHASES.COUNTDOWN);
+    assert.ok(c.toRoom.some((m) => m.event === 'match:resumed'));
+
+    const n = c.toRoom.filter((m) => m.event === 'countdown').length;
+    c.registry.rejoin('alice'); // replaced socket: alice never dropped
+    assert.equal(c.room.phase, PHASES.COUNTDOWN);
+    assert.equal(c.toRoom.filter((m) => m.event === 'countdown').length, n + 1);
+    assert.equal(c.registry.rejoin('nobody'), null);
+  });
+
+  test('rejoin outside a match changes nothing in the room', () => {
+    const c = setup();
+    const entry = c.registry.createQueueRoom('alice', 'bob');
+    assert.equal(c.registry.rejoin('alice'), entry);
+    assert.equal(entry.room.phase, PHASES.WAITING_READY);
+  });
+
+  test('a deliberate leave mid-match forfeits and frees the leaver at once', () => {
+    const c = inMatch();
+    assert.equal(c.registry.leave('alice'), true);
+    assert.equal(c.room.phase, PHASES.ENDED);
+    const end = c.toRoom.find((m) => m.event === 'match:end').payload;
+    assert.deepEqual(end, { score: { left: 0, right: 0 }, winner: 'right', forfeit: true, reason: 'left' });
+    assert.equal(c.registry.roomOf('alice'), null, 'alice can queue again');
+    assert.equal(c.registry.roomOf('bob'), c.entry, 'bob sees the result');
+    assert.deepEqual(c.toUser, [], 'no room:closed for bob');
+
+    c.registry.leave('bob'); // Back to menu from the result screen
+    assert.equal(c.registry.get(c.entry.code), null);
+    assert.deepEqual(c.toUser, [], 'alice, already gone, is not told either');
+  });
+
+  test('a deliberate leave while the other player is away deletes the room', () => {
+    const c = inMatch();
+    c.registry.disconnect('bob');
+    c.offline.add('bob');
+    c.registry.leave('alice');
+    assert.equal(c.registry.get(c.entry.code), null);
+    assert.equal(c.registry.roomOf('bob'), null);
+  });
+
+  test('timed out: the winner sees the result; the loser can still come back to it', () => {
+    const c = inMatch();
+    c.registry.disconnect('bob');
+    c.offline.add('bob');
+    c.room.end('left', { forfeit: 'timeout' }); // what bob's deadline does
+    assert.equal(c.registry.roomOf('bob'), c.entry, 'still mapped for the 2-minute idle window');
+    c.offline.delete('bob');
+    assert.equal(c.registry.rejoin('bob'), c.entry);
+    assert.equal(c.room.phase, PHASES.ENDED);
+    c.clock.advance(ENDED_IDLE_MS);
+    assert.equal(c.registry.get(c.entry.code), null);
+  });
+
+  test('after a forfeit the loser leaving only detaches them; the winner stays until idle', () => {
+    for (const how of ['leave', 'disconnect']) {
+      const c = inMatch();
+      c.registry.disconnect('bob');
+      c.room.end('left', { forfeit: 'timeout' }); // bob's deadline
+      c.registry.rejoin('bob'); // bob comes back to see the result
+      assert.equal(c.registry[how]('bob'), true, how);
+      assert.equal(c.registry.roomOf('bob'), null, how);
+      assert.equal(c.registry.roomOf('alice'), c.entry, `${how}: winner still on the result`);
+      assert.deepEqual(c.toUser, [], `${how}: no room:closed for the winner`);
+      c.clock.advance(ENDED_IDLE_MS);
+      assert.equal(c.registry.get(c.entry.code), null, how);
+      assert.deepEqual(c.toUser, [{ userId: 'alice', event: 'room:closed', payload: { reason: 'idle' } }], how);
+    }
+  });
+
+  test('after a forfeit the winner leaving closes the room as usual', () => {
+    const c = inMatch();
+    c.registry.disconnect('bob');
+    c.room.end('left', { forfeit: 'timeout' });
+    c.registry.rejoin('bob');
+    c.registry.leave('alice');
+    assert.equal(c.registry.get(c.entry.code), null);
+    assert.deepEqual(c.toUser, [{ userId: 'bob', event: 'room:closed', payload: { reason: 'opponent_left' } }]);
+  });
+
+  test('both players gone: the room is deleted when the match ends', () => {
+    const c = inMatch();
+    c.registry.disconnect('alice');
+    c.registry.disconnect('bob');
+    c.offline.add('alice');
+    c.offline.add('bob');
+    c.room.end('right', { forfeit: 'timeout' }); // the first deadline
+    assert.equal(c.registry.get(c.entry.code), null);
+    assert.equal(c.registry.roomOf('alice'), null);
+    assert.deepEqual(c.toUser, []);
   });
 });

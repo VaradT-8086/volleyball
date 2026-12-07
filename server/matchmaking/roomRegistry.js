@@ -1,7 +1,8 @@
 // M4: owns room lifetime (workflow.md 3.4, 3.5, 3.11, 3.12). Maps
 // roomCode -> room entry and userId -> roomCode, runs the room:join checks,
-// and deletes idle rooms. P3: a player leaving closes the room and the other
-// player gets `room:closed` (P4 replaces this with pause and rejoin).
+// and deletes idle rooms. During a match a dropped player pauses it (30 s to
+// rejoin) and a deliberate leave forfeits it; outside a match a player
+// leaving closes the room and the other player gets `room:closed`.
 import { createLimiter } from '../auth/rateLimit.js';
 import { GAME } from '../core/config.js';
 import { PHASES, Room } from '../game/Room.js';
@@ -16,6 +17,7 @@ export function createRoomRegistry({
   emitToUser = () => {},
   onClose = () => {},
   isBusy = () => false, // e.g. queued; the registry knows rooms itself
+  isConnected = () => true, // the user has a live socket
   createRoom = (opts) => new Room(opts),
   timers = { setTimeout, clearTimeout },
   now = Date.now,
@@ -39,6 +41,25 @@ export function createRoomRegistry({
     }, ms);
   }
 
+  // Members still tied to the room (a player who forfeited by leaving is not).
+  const attached = (entry) => entry.members.filter((id) => userRoom.get(id) === entry.code);
+
+  // Both players gone: nobody to show the result to, so delete the room now.
+  function closeIfNobodyHere(entry) {
+    if (rooms.get(entry.code) === entry && !attached(entry).some(isConnected)) close(entry.code, 'idle');
+  }
+
+  // After a forfeit, the loser leaving or dropping only detaches them: the
+  // winner stays on the result screen until they leave or the idle timer.
+  function detachForfeitLoser(entry, userId) {
+    const { room } = entry;
+    if (room.phase !== PHASES.ENDED || !room.lastResult?.forfeit) return false;
+    if (room.sideOf(userId) === room.lastResult.winner) return false;
+    userRoom.delete(userId);
+    closeIfNobodyHere(entry);
+    return true;
+  }
+
   function create(type, members, phase) {
     const code = uniqueCode((c) => rooms.has(c), genCode);
     const entry = { code, type, creatorId: members[0], members: [...members], room: null, idleTimer: null };
@@ -46,7 +67,10 @@ export function createRoomRegistry({
       C,
       phase,
       broadcast: (event, payload) => emitToRoom(code, event, payload),
-      onEnded: () => startIdle(entry, ENDED_IDLE_MS),
+      onEnded: () => {
+        startIdle(entry, ENDED_IDLE_MS);
+        closeIfNobodyHere(entry);
+      },
     });
     rooms.set(code, entry);
     for (const id of members) userRoom.set(id, code);
@@ -60,11 +84,10 @@ export function createRoomRegistry({
     clearIdle(entry);
     entry.room.dispose();
     rooms.delete(code);
-    for (const id of entry.members) {
-      if (userRoom.get(id) === code) userRoom.delete(id);
-    }
-    for (const id of entry.members) {
-      if (id !== exceptUserId) emitToUser(id, 'room:closed', { reason });
+    const members = attached(entry);
+    for (const id of members) userRoom.delete(id);
+    for (const id of members) {
+      if (id !== exceptUserId && isConnected(id)) emitToUser(id, 'room:closed', { reason });
     }
     onClose(code, entry.members);
     return true;
@@ -111,11 +134,48 @@ export function createRoomRegistry({
       if (entry.room.phase !== PHASES.ENDED) clearIdle(entry);
     },
 
-    // The user leaves (leave event, Back to menu, disconnect, replaced socket):
-    // the room closes and the other player is told `opponent_left`.
+    // Deliberate leave (Leave match, Back to menu, Log out). During a match
+    // the leaver forfeits and is free at once; the other player gets
+    // match:end. Otherwise the room closes and the other player is told
+    // `opponent_left`.
     leave(userId) {
-      const code = userRoom.get(userId);
-      return code ? close(code, 'opponent_left', userId) : false;
+      const entry = this.roomOf(userId);
+      if (!entry) return false;
+      if (detachForfeitLoser(entry, userId)) return true;
+      if (!entry.room.inMatch) return close(entry.code, 'opponent_left', userId);
+      entry.room.forfeit(userId);
+      userRoom.delete(userId);
+      closeIfNobodyHere(entry);
+      return true;
+    },
+
+    // Accidental disconnect (closed tab, lost connection). During a match it
+    // pauses for the rejoin window; otherwise it is the same as leaving.
+    disconnect(userId) {
+      const entry = this.roomOf(userId);
+      if (!entry) return false;
+      if (detachForfeitLoser(entry, userId)) return true;
+      if (!entry.room.inMatch) return close(entry.code, 'opponent_left', userId);
+      // If both players end up away, the first deadline ends the match and
+      // onEnded deletes the room (nobody is connected).
+      entry.room.disconnect(userId);
+      return true;
+    },
+
+    // The user has a new socket. A paused seat resumes; a running match they
+    // never left (replaced socket) gets the same pause-and-countdown so the
+    // new client starts in sync. Outside a match there is nothing to do.
+    rejoin(userId) {
+      const entry = this.roomOf(userId);
+      if (!entry) return null;
+      const { room } = entry;
+      if (room.phase === PHASES.PAUSED) {
+        if (room.isAway(userId)) room.rejoin(userId);
+      } else if (room.inMatch) {
+        room.disconnect(userId);
+        room.rejoin(userId);
+      }
+      return entry;
     },
 
     roomOf(userId) {

@@ -46,3 +46,8 @@ export function isValidRoomJoin(msg) {
     msg.roomCode.length <= MAX_ROOM_CODE_INPUT
   );
 }
+
+// `ping_check { id }`: the server echoes the id in `pong_check` (3.9).
+export function isValidPing(msg) {
+  return isPlainObject(msg) && hasExactKeys(msg, ['id']) && Number.isSafeInteger(msg.id) && msg.id >= 0;
+}

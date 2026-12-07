@@ -85,6 +85,15 @@ function drawScore(ctx, score, side, opponent) {
   }
 }
 
+function drawPing(ctx, ping) {
+  if (ping === null || ping === undefined) return;
+  ctx.fillStyle = COLORS.text;
+  ctx.font = `500 13px ${FONT}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(`${ping} ms`, 10, 10);
+}
+
 function drawOverlay(ctx, lines) {
   if (lines.length === 0) return;
   const h = 40 + lines.length * 34;
@@ -103,6 +112,7 @@ function drawOverlay(ctx, lines) {
 // Text to show over the court for the current phase.
 export function overlayLines(state, view) {
   if (view.message) return [view.message, ...(view.subMessage ? [view.subMessage] : [])];
+  if (view.reconnecting || view.stale) return ['Reconnecting...'];
   // No Enter prompt until the opponent is seated (Enter does nothing then).
   if (!view.side || state?.phase === 'waiting_opponent') return ['Waiting for opponent…'];
   if (!state) return ['Connecting...'];
@@ -111,6 +121,10 @@ export function overlayLines(state, view) {
       return view.readySent
         ? ['Ready!', 'Waiting for the other player...']
         : ['Press Enter when ready', 'Move: A / D or arrows. Jump: W, Up or Space'];
+    case 'paused': {
+      const left = Math.max(0, Math.ceil(((view.pausedUntil ?? 0) - view.now) / 1000));
+      return ['Opponent disconnected', `Waiting for opponent (${left} s)`];
+    }
     case 'countdown': {
       const left = Math.max(1, Math.ceil((view.countdownEndsAt - view.now) / 1000));
       return [String(left)];
@@ -124,7 +138,8 @@ export function overlayLines(state, view) {
   }
 }
 
-// view: { side, opponent, readySent, countdownEndsAt, now, matchEnd, message, subMessage }
+// view: { side, opponent, readySent, countdownEndsAt, pausedUntil, reconnecting,
+//         stale, ping, now, matchEnd, message, subMessage }
 export function render(ctx, state, view = {}) {
   ctx.clearRect(0, 0, FIELD_W, FIELD_H);
   drawCourt(ctx);
@@ -134,5 +149,6 @@ export function render(ctx, state, view = {}) {
     drawBall(ctx, state.ball);
     drawScore(ctx, state.score, view.side, view.opponent);
   }
+  drawPing(ctx, view.ping);
   drawOverlay(ctx, overlayLines(state, view));
 }

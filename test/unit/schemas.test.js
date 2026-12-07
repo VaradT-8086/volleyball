@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isEmptyPayload, isValidInput, isValidRoomJoin } from '../../server/gateway/schemas.js';
+import { isEmptyPayload, isValidInput, isValidPing, isValidRoomJoin } from '../../server/gateway/schemas.js';
 
 const ok = { seq: 0, left: false, right: true, jump: false };
 const ODD = [null, 5, 'input', [], Object.assign(Object.create({ evil: 1 }), ok)];
@@ -53,5 +53,18 @@ describe('isEmptyPayload', () => {
   test('only no payload at all is accepted', () => {
     assert.equal(isEmptyPayload(undefined), true);
     for (const v of [null, {}, { side: 'left' }, 0, '']) assert.equal(isEmptyPayload(v), false);
+  });
+});
+
+describe('isValidPing', () => {
+  test('accepts { id } with a non-negative safe integer', () => {
+    assert.equal(isValidPing({ id: 0 }), true);
+    assert.equal(isValidPing({ id: 12345 }), true);
+  });
+
+  test('rejects other shapes and values', () => {
+    for (const v of [{}, { id: -1 }, { id: 1.5 }, { id: '1' }, { id: 1, t: 2 }, undefined, ...ODD]) {
+      assert.equal(isValidPing(v), false, JSON.stringify(v));
+    }
   });
 });
