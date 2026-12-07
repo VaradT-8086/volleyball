@@ -5,7 +5,7 @@ export default [
   { ignores: ['node_modules/', 'coverage/'] },
   js.configs.recommended,
   {
-    files: ['server/**/*.js', 'test/**/*.js', '*.js'],
+    files: ['server/**/*.js', 'scripts/**/*.js', 'test/**/*.js', '*.js'],
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',
